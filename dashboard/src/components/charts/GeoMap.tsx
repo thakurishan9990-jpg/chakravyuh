@@ -1,7 +1,7 @@
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { useEffect, useMemo } from "react";
-import { MapContainer, Marker, TileLayer, Tooltip, useMap } from "react-leaflet";
+import { AttributionControl, MapContainer, Marker, TileLayer, Tooltip, useMap } from "react-leaflet";
 import { riskColor } from "../../lib/geo";
 import type { GeoPoint } from "./GeoScatter";
 
@@ -37,20 +37,31 @@ export function GeoMap({ points, height = 480 }: GeoMapProps) {
   );
 
   return (
-    <div className="geo-map relative rounded-[16px] overflow-hidden" style={{ height }}>
+    <div
+      className="geo-map relative rounded-[16px]"
+      style={{ "--geo-map-height": `${height}px` } as React.CSSProperties}
+    >
       <MapContainer
         center={INDIA_CENTER}
         zoom={INDIA_ZOOM}
         minZoom={4}
         maxZoom={12}
         scrollWheelZoom
+        attributionControl={false}
         style={{ height: "100%", width: "100%", background: "var(--color-subtle)" }}
       >
+        <AttributionControl position="bottomleft" prefix={false} />
+        {/* Esri "Dark Gray Canvas" (base fill + reference labels), chosen because its place-name
+            labels are rendered in English worldwide, unlike OSM-derived tiles which follow local
+            scripts. CARTO/Stadia's raster basemaps now require an API key we don't have. */}
         <TileLayer
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors'
-          subdomains="abc"
-          maxZoom={19}
+          url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+          attribution='&copy; <a href="https://www.esri.com" target="_blank" rel="noreferrer">Esri</a>, HERE, Garmin, &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors, and the GIS user community'
+          maxZoom={16}
+        />
+        <TileLayer
+          url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
+          maxZoom={16}
         />
         <FitToPoints points={points} />
         {markers.map((p) => (
@@ -93,7 +104,7 @@ function FitToPoints({ points }: { points: GeoPoint[] }) {
 
 function Legend() {
   return (
-    <div className="absolute bottom-3 right-3 z-[1000] bg-card/95 border border-border rounded-[14px] px-3.5 py-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
+    <div className="absolute bottom-3 right-3 z-[1001] bg-card/95 border border-border rounded-[14px] px-3.5 py-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
       <div className="text-[10px] font-bold uppercase tracking-[0.1em] text-text-muted mb-1.5">
         Avg. risk
       </div>

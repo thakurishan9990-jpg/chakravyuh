@@ -363,7 +363,7 @@ h4 {
 .nav-mobile-panel {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  z-index: 9999;
 }
 .nav-mobile-panel .backdrop {
   position: absolute;
@@ -676,9 +676,26 @@ h4 {
 /* Leaflet map (Geography page) - restyled to match the dark system       */
 /* --------------------------------------------------------------------- */
 
+.geo-map {
+  width: 100%;
+  max-width: 100%;
+  height: var(--geo-map-height, 480px);
+  overflow: hidden;
+  position: relative;
+  isolation: isolate;
+  z-index: 0;
+}
+@media (max-width: 767px) {
+  .geo-map {
+    height: 400px;
+  }
+}
+
 .geo-map .leaflet-container {
   font-family: var(--font-sans);
   background: var(--color-subtle);
+  height: 100%;
+  width: 100%;
 }
 
 .geo-map .leaflet-tooltip {
