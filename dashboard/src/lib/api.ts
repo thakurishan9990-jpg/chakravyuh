@@ -1,5 +1,6 @@
 import type {
   Account,
+  CaseNote,
   Diagnostics,
   Metrics,
   SimulateResult,
@@ -55,4 +56,12 @@ export const api = {
   metrics: (threshold: number) => request<Metrics>(`/metrics?threshold=${threshold}`),
   sweep: () => request<{ sweep: SweepRow[] }>("/sweep"),
   diagnostics: () => request<Diagnostics>("/diagnostics"),
+
+  investigate: (vpa: string) =>
+    request<CaseNote>(`/v1/investigate/${encodeURIComponent(vpa)}`, { method: "POST" }),
+  triage: (opts?: { verdict?: string; limit?: number }) =>
+    request<{ notes: CaseNote[] }>("/v1/triage", {
+      method: "POST",
+      body: JSON.stringify({ verdict: opts?.verdict ?? "MAYBE", limit: opts?.limit }),
+    }),
 };

@@ -6,3 +6,4 @@ numpy
 networkx
 scikit-learn
 faker
+google-generativeai

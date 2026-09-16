@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { CaseNoteCard } from "../components/agent/CaseNoteCard";
 import { GeoScatter } from "../components/charts/GeoScatter";
 import { NetworkGraph } from "../components/charts/NetworkGraph";
 import { PageHeader, SectionHeading } from "../components/layout/Shell";
@@ -9,13 +10,13 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { Input } from "../components/ui/Input";
 import { ScoreBar } from "../components/ui/ScoreBar";
 import { ReputationPill, TierPill, VerdictBadge } from "../components/ui/VerdictBadge";
-import { useAccounts, useTransactions } from "../hooks/useApi";
+import { useAccounts, useInvestigate, useTransactions } from "../hooks/useApi";
 import { api } from "../lib/api";
 import { colorForTier } from "../lib/colors";
 import { formatPct, formatScore, truncate } from "../lib/format";
 import { useAppStore } from "../lib/store";
 import { tierFor } from "../lib/tier";
-import type { VpaReputation } from "../lib/types";
+import type { CaseNote, VpaReputation } from "../lib/types";
 
 export function Evidence() {
   const [params, setParams] = useSearchParams();
@@ -37,6 +38,17 @@ export function Evidence() {
 
   const selectedAccount = params.get("account") || filtered.find((a) => a.tier !== "Safe")?.account || tiered[0]?.account;
   const selected = tiered.find((a) => a.account === selectedAccount);
+
+  const [notes, setNotes] = useState<Record<string, CaseNote>>({});
+  const investigateMut = useInvestigate();
+  const currentNote = selectedAccount ? notes[selectedAccount] : undefined;
+
+  const runInvestigate = () => {
+    if (!selectedAccount) return;
+    investigateMut.mutate(selectedAccount, {
+      onSuccess: (note) => setNotes((prev) => ({ ...prev, [selectedAccount]: note })),
+    });
+  };
 
   const accountTxns = useMemo(
     () => transactions.filter((t) => t.sender === selectedAccount || t.receiver === selectedAccount),
@@ -171,6 +183,39 @@ export function Evidence() {
                     {formatScore(selected.ml_score)}
                   </div>
                 </div>
+              </Card>
+
+              <Card padding="panel">
+                <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
+                  <SectionHeading>Investigation agent</SectionHeading>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={runInvestigate}
+                    disabled={investigateMut.isPending}
+                  >
+                    {investigateMut.isPending ? "Reading transaction history…" : "Investigate this account"}
+                  </Button>
+                </div>
+                <p className="text-[12px] text-text-muted mb-4">
+                  Writes an analyst note from the same evidence shown above. It ranks and explains —
+                  it never changes this account's risk score.
+                </p>
+
+                {investigateMut.isPending && (
+                  <EmptyState dense>Reading transaction history…</EmptyState>
+                )}
+                {investigateMut.isError && !investigateMut.isPending && (
+                  <p className="text-[12.5px] text-yes">
+                    Investigation failed: {(investigateMut.error as Error).message}
+                  </p>
+                )}
+                {!investigateMut.isPending && currentNote && (
+                  <CaseNoteCard note={currentNote} showAccount={false} />
+                )}
+                {!investigateMut.isPending && !currentNote && !investigateMut.isError && (
+                  <EmptyState dense>Run the agent to get an analyst note for this account.</EmptyState>
+                )}
               </Card>
 
               <Card padding="panel">

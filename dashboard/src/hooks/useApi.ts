@@ -89,3 +89,15 @@ export function useInjectTransaction() {
     onSuccess: invalidateAll,
   });
 }
+
+export function useInvestigate() {
+  return useMutation({
+    mutationFn: (vpa: string) => api.investigate(vpa),
+  });
+}
+
+export function useTriage() {
+  return useMutation({
+    mutationFn: (opts?: { verdict?: string; limit?: number }) => api.triage(opts),
+  });
+}

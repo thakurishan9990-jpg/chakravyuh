@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { CaseNoteCard } from "../components/agent/CaseNoteCard";
 import { PageHeader, SectionHeading } from "../components/layout/Shell";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
@@ -7,8 +8,9 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { Input } from "../components/ui/Input";
 import { ScoreBar } from "../components/ui/ScoreBar";
 import { Slider } from "../components/ui/Slider";
+import { StatTile } from "../components/ui/StatTile";
 import { TierPill, VerdictBadge } from "../components/ui/VerdictBadge";
-import { useAccounts, useTransactions } from "../hooks/useApi";
+import { useAccounts, useTransactions, useTriage } from "../hooks/useApi";
 import { formatInt, formatScore, formatTime, truncate } from "../lib/format";
 import { useAppStore } from "../lib/store";
 import { tierFor } from "../lib/tier";
@@ -202,6 +204,79 @@ export function LiveStream() {
           </Card>
         </div>
       </div>
+
+      <div className="mt-[20px]">
+        <TriagePanel />
+      </div>
     </div>
+  );
+}
+
+function TriagePanel() {
+  const triageMut = useTriage();
+  const notes = triageMut.data?.notes ?? [];
+
+  const summary = useMemo(() => {
+    const s = { escalate: 0, needs_more_data: 0, dismiss: 0, fallback: 0 };
+    notes.forEach((n) => {
+      if (n.recommendation in s) s[n.recommendation as "escalate" | "needs_more_data" | "dismiss"] += 1;
+      if (n.source !== "model") s.fallback += 1;
+    });
+    return s;
+  }, [notes]);
+
+  return (
+    <Card padding="panel">
+      <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
+        <SectionHeading>Triage queue</SectionHeading>
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={() => triageMut.mutate({ verdict: "MAYBE" })}
+          disabled={triageMut.isPending}
+        >
+          {triageMut.isPending ? "Investigating…" : "Run triage"}
+        </Button>
+      </div>
+      <p className="text-[12px] text-text-muted mb-4 max-w-[640px]">
+        The agent reads accounts sitting in MAYBE — the detector isn't confident either way — and
+        writes a case note for each so an analyst has somewhere to start. It ranks; it does not
+        decide, and it never changes a risk score.
+      </p>
+
+      {triageMut.isPending && (
+        <EmptyState dense>Reading transaction history for the queue — this can take a moment…</EmptyState>
+      )}
+      {triageMut.isError && !triageMut.isPending && (
+        <p className="text-[12.5px] text-yes mb-3">
+          Triage failed: {(triageMut.error as Error).message}
+        </p>
+      )}
+
+      {!triageMut.isPending && notes.length > 0 && (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+            <StatTile label="Escalate" value={summary.escalate} accent="var(--color-yes)" />
+            <StatTile label="Needs more data" value={summary.needs_more_data} accent="var(--color-maybe)" />
+            <StatTile label="Dismiss" value={summary.dismiss} accent="var(--color-no)" />
+          </div>
+          {summary.fallback > 0 && (
+            <p className="text-[12px] text-maybe mb-3">
+              {summary.fallback} of {notes.length} note(s) came from the deterministic fallback, not
+              the model. Set GEMINI_API_KEY on the backend to enable model reasoning.
+            </p>
+          )}
+          <div className="flex flex-col gap-2">
+            {notes.map((n) => (
+              <CaseNoteCard key={n.account} note={n} />
+            ))}
+          </div>
+        </>
+      )}
+
+      {!triageMut.isPending && notes.length === 0 && !triageMut.isError && (
+        <EmptyState dense>Run triage to generate case notes for the MAYBE queue.</EmptyState>
+      )}
+    </Card>
   );
 }
