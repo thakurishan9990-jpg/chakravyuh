@@ -1,0 +1,39 @@
+{
+  "name": "chakravyuh",
+  "version": "1.0.0",
+  "description": "**UPI Ponzi scheme detection for PSP integration.**",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "build": "vite build",
+    "dev": "vite",
+    "preview": "vite preview"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thakurishan9990-jpg/chakravyuh.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/thakurishan9990-jpg/chakravyuh/issues"
+  },
+  "homepage": "https://github.com/thakurishan9990-jpg/chakravyuh#readme",
+  "dependencies": {
+    "@vitejs/plugin-react": "^6.1.1",
+    "autoprefixer": "^10.6.0",
+    "axios": "^1.20.0",
+    "postcss": "^8.5.28",
+    "railway": "^3.11.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "recharts": "^3.10.1",
+    "tailwindcss": "^4.3.3",
+    "vite": "^8.3.0"
+  }
+}

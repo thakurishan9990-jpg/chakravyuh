@@ -1,0 +1,8 @@
+fastapi
+pydantic
+uvicorn
+pandas
+numpy
+networkx
+scikit-learn
+faker

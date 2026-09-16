@@ -5,6 +5,4 @@ pandas
 numpy
 networkx
 scikit-learn
-streamlit
 faker
-matplotlib

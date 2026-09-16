@@ -1,0 +1,67 @@
+"""Scoring layer for the API.
+
+Wraps detection/features.py + detection/detector.py (previously only ever
+called in-process by the Streamlit dashboard) behind a small in-memory cache,
+so HTTP endpoints in app.py can expose scored accounts to the React frontend
+without re-running the Isolation Forest on every request.
+"""
+
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+
+sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
+
+from detection.detector import evaluate as _evaluate           # noqa: E402
+from detection.detector import score_accounts as _score_accounts  # noqa: E402
+from detection.features import build_feature_matrix, build_txn_graph  # noqa: E402
+
+from db import fetch_all_transactions  # noqa: E402
+
+_cache = {"nonce": None, "df": None, "scored": None}
+
+
+def _load_df():
+    rows = fetch_all_transactions()
+    df = pd.DataFrame(rows)
+    if len(df) == 0:
+        return df
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    for col, default in [("category", "p2p"), ("city", None),
+                          ("lat", np.nan), ("lon", np.nan)]:
+        if col not in df.columns:
+            df[col] = default
+    return df
+
+
+def invalidate():
+    _cache["nonce"] = None
+    _cache["df"] = None
+    _cache["scored"] = None
+
+
+def get_scored():
+    """Returns (df, scored) using a row-count-keyed cache. `scored` is None
+    when there is no data loaded yet."""
+    df = _load_df()
+    if len(df) == 0:
+        return df, None
+
+    nonce = len(df)
+    if _cache["nonce"] == nonce and _cache["scored"] is not None:
+        return _cache["df"], _cache["scored"]
+
+    G = build_txn_graph(df)
+    fdf = build_feature_matrix(df, G)
+    scored = _score_accounts(fdf)
+
+    _cache["nonce"] = nonce
+    _cache["df"] = df
+    _cache["scored"] = scored
+    return df, scored
+
+
+def evaluate(scored, threshold=0.4):
+    return _evaluate(scored, threshold=threshold)

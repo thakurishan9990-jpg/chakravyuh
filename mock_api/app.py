@@ -11,8 +11,23 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "..", "generator"))
 from db import (init_db, insert_transaction, insert_many,
                 fetch_all_transactions, clear_transactions)
 from generator import generate_dataset, CITIES, CATEGORY_RISK
+import scoring
 
 app = FastAPI(title="Mock UPI Gateway")
+
+# Allows the React dev server (localhost:5173 / :3000) and the deployed
+# Vercel dashboard (production alias + hashed preview URLs) to call this
+# API directly instead of only through the Streamlit TestClient in-process path.
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://localhost:3000",
+                   "http://127.0.0.1:5173", "http://127.0.0.1:3000"],
+    allow_origin_regex=r"https://chakravyuh(-[a-zA-Z0-9]+)*\.vercel\.app",
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 init_db()
 
@@ -48,6 +63,7 @@ def create_transaction(tx: Transaction):
             record["lat"], record["lon"] = CITIES[record["city"]]
 
     insert_transaction(record)
+    scoring.invalidate()
     return {"stored": True, "transaction": record}
 
 
@@ -59,6 +75,7 @@ def list_transactions():
 @app.delete("/transactions")
 def reset_transactions():
     clear_transactions()
+    scoring.invalidate()
     return {"cleared": True}
 
 
@@ -85,6 +102,7 @@ def simulate(num_days: int = 14, normal_txns_per_day: int = 400, num_schemes: in
     for tx in data:
         tx["is_scam"] = int(tx["is_scam"])
     insert_many(data)
+    scoring.invalidate()
     scam_count = sum(1 for t in data if t["is_scam"])
     return {
         "loaded": len(data),
@@ -161,4 +179,103 @@ def verify_vpa(vpa: str):
             "Simulated data. Not a real Paytm, PhonePe or NPCI lookup - no "
             "public API of that kind exists."
         ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Scoring endpoints.
+#
+# Previously the detection pipeline (detection/features.py + detector.py)
+# was only ever called in-process, directly from the Streamlit dashboard.
+# These endpoints expose the same pipeline over HTTP for the React frontend.
+# Purely additive - every endpoint above this point is unchanged.
+# ---------------------------------------------------------------------------
+
+def _clean_num(v):
+    """NaN/inf are not valid JSON; collapse them to None."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return v
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    return f
+
+
+ACCOUNT_FIELDS = [
+    "verdict", "confidence", "risk_score", "risk_tier", "rule_score",
+    "ml_score", "ratio_consistency", "dominant_payout_ratio",
+    "payout_ratio_match_count", "impossible_trips", "distinct_cities",
+    "high_risk_txn_share", "median_hold_hours", "passthrough_ratio",
+    "same_day_turnover", "new_counterparties_per_day", "fan_in_out_ratio",
+    "is_scam",
+]
+
+
+@app.get("/accounts")
+def list_accounts():
+    """Every account, fully scored: rule + ML blended risk, verdict,
+    confidence, and the human-readable reasons behind the score. The
+    frontend computes its own risk tier from risk_score against a
+    user-adjustable threshold, matching the original dashboard's live
+    threshold slider."""
+    df, scored = scoring.get_scored()
+    if scored is None:
+        return {"accounts": []}
+
+    out = []
+    for acct, row in scored.iterrows():
+        entry = {"account": acct}
+        for f in ACCOUNT_FIELDS:
+            if f in scored.columns:
+                v = row[f]
+                entry[f] = _clean_num(v) if f not in ("verdict", "risk_tier") else v
+        entry["reasons"] = list(row["reasons"]) if "reasons" in scored.columns else []
+        out.append(entry)
+    return {"accounts": out}
+
+
+@app.get("/metrics")
+def get_metrics(threshold: float = 0.4):
+    """Precision/recall/FPR against synthetic ground truth at a given
+    threshold - same evaluate() the dashboard used for its headline stats."""
+    _, scored = scoring.get_scored()
+    if scored is None:
+        return {}
+    return scoring.evaluate(scored, threshold=threshold)
+
+
+@app.get("/sweep")
+def threshold_sweep():
+    """Precision/recall/FPR across a range of thresholds, to justify a
+    chosen operating point."""
+    _, scored = scoring.get_scored()
+    if scored is None:
+        return {"sweep": []}
+    rows = []
+    for t in [round(x * 0.05, 2) for x in range(4, 19)]:
+        m = scoring.evaluate(scored, threshold=t)
+        rows.append({
+            "threshold": t,
+            "precision": round(m.get("precision", 0), 3),
+            "recall": round(m.get("recall", 0), 3),
+            "fpr": round(m.get("fpr", 0), 3),
+            "flagged": m.get("flagged", 0),
+        })
+    return {"sweep": rows}
+
+
+@app.get("/diagnostics")
+def diagnostics():
+    df, scored = scoring.get_scored()
+    if scored is None:
+        return {"has_data": False}
+    return {
+        "has_data": True,
+        "ground_truth_operators": int(scored["is_scam"].sum()) if "is_scam" in scored.columns else 0,
+        "geo_enrichment": bool(df["lat"].notna().any()) if "lat" in df.columns else False,
+        "distinct_categories": int(df["category"].nunique()) if "category" in df.columns else 0,
+        "feature_columns": len(scored.columns),
+        "total_transactions": len(df),
+        "total_accounts": len(scored),
     }
