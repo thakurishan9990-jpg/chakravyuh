@@ -73,7 +73,7 @@ export function Geography() {
         Show only scheme-operator activity
       </label>
 
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-[20px]">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,2.8fr)_minmax(280px,1fr)] gap-[20px]">
         <Card padding="panel" className="bg-grid-fine animate-grid-drift">
           {cityAgg.length === 0 ? (
             <EmptyState>No transactions with location data match this filter.</EmptyState>

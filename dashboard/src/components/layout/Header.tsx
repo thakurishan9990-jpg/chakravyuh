@@ -28,7 +28,7 @@ export function Header() {
 
   return (
     <header className="site-header sticky top-0 z-40">
-      <div className="max-w-[1400px] mx-auto flex items-center justify-between gap-4 px-5 sm:px-6 md:px-[40px] py-4 md:py-[28px]">
+      <div className="flex items-center justify-between gap-4 px-5 sm:px-6 md:px-[40px] py-4 md:py-[28px]">
         <div className="logo-wrap flex items-center gap-3 shrink-0 animate-header-rise">
           <Logo size={26} className="logo-ring" />
           <span className="text-[15px] font-black tracking-[0.2em] uppercase font-mono">Chakravyuh</span>

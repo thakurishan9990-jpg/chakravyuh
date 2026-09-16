@@ -5,7 +5,7 @@ export function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen bg-page">
       <Header />
-      <main className="max-w-[1400px] mx-auto px-5 sm:px-6 md:px-[40px] py-6 md:py-[40px]">
+      <main className="px-5 sm:px-6 md:px-[40px] py-6 md:py-[40px]">
         {children}
       </main>
     </div>

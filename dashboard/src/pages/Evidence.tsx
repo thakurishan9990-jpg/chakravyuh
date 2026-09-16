@@ -84,7 +84,7 @@ export function Evidence() {
         gradient="evidence"
       />
 
-      <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-[20px]">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,1fr)_minmax(0,2.8fr)] gap-[20px]">
         <Card padding="panel" className="h-fit">
           <SectionHeading>Accounts</SectionHeading>
           <Input placeholder="Filter by VPA…" value={query} onChange={(e) => setQuery(e.target.value)} className="mb-3" />
