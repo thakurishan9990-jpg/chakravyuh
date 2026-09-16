@@ -13,6 +13,9 @@ from db import (init_db, insert_transaction, insert_many,
 from generator import generate_dataset, CITIES, CATEGORY_RISK
 import scoring
 
+sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
+from detection.investigator import investigate, triage_queue  # noqa: E402
+
 app = FastAPI(title="Mock UPI Gateway")
 
 # Allows the React dev server (localhost:5173 / :3000) and the deployed
@@ -279,3 +282,53 @@ def diagnostics():
         "total_transactions": len(df),
         "total_accounts": len(scored),
     }
+
+
+# ---------------------------------------------------------------------------
+# Investigation agent endpoints.
+#
+# Wraps detection/investigator.py (ported from the v2 Streamlit build) over
+# HTTP. The agent only ever produces an analyst-facing case note - it never
+# returns or modifies a risk score, and it degrades to a deterministic
+# template if GEMINI_API_KEY is unset or the Gemini call fails, so these
+# endpoints always respond. Purely additive.
+# ---------------------------------------------------------------------------
+
+class TriageRequest(BaseModel):
+    verdict: str = "MAYBE"
+    limit: Optional[int] = None
+
+
+def _peer_reference(scored):
+    confirmed = scored[scored["verdict"] == "YES"] if "verdict" in scored.columns else None
+    return confirmed.index[0] if confirmed is not None and len(confirmed) else None
+
+
+@app.post("/v1/investigate/{vpa}")
+def investigate_account(vpa: str):
+    """Mode C: on-demand deep-dive on one account. Returns a case note; the
+    account's risk score is unchanged."""
+    df, scored = scoring.get_scored()
+    if scored is None:
+        raise HTTPException(status_code=404, detail="No scored data. Load transactions first.")
+    if vpa not in scored.index:
+        raise HTTPException(status_code=404, detail=f"{vpa} not found among scored accounts.")
+
+    note = investigate(scored, vpa, df=df, peer_reference=_peer_reference(scored))
+    return note
+
+
+@app.post("/v1/triage")
+def triage(req: TriageRequest = TriageRequest()):
+    """Mode A: batch-triage the ambiguous (MAYBE, by default) queue into a
+    ranked work list. Capped server-side to stay under the Gemini free-tier
+    rate limit - see BATCH_SIZE in detection/investigator.py."""
+    df, scored = scoring.get_scored()
+    if scored is None:
+        return {"notes": []}
+    if "verdict" not in scored.columns:
+        raise HTTPException(status_code=400, detail="Scored accounts have no verdict column.")
+
+    notes = triage_queue(scored, df=df, verdict=req.verdict, limit=req.limit,
+                          peer_reference=_peer_reference(scored))
+    return {"notes": notes}

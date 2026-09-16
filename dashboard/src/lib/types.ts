@@ -85,3 +85,51 @@ export interface SimulateResult {
   scam_labeled: number;
   scam_pct: number;
 }
+
+export type Recommendation = "escalate" | "dismiss" | "needs_more_data";
+
+export interface EvidenceSignal {
+  signal: string;
+  value: number | null;
+  threshold: string;
+  meaning?: string;
+  status?: string;
+}
+
+export interface EvidenceComparison {
+  compared_to: string;
+  peer_risk_score: number;
+  signals_in_common: string[];
+  signals_peer_has_that_this_lacks: string[];
+  overlap_ratio: number;
+}
+
+export interface EvidencePacket {
+  account: string;
+  risk_score: number;
+  rule_score: number;
+  ml_score: number;
+  verdict: Verdict;
+  confidence: number;
+  tier: string;
+  signals_fired: EvidenceSignal[];
+  signals_near_miss: EvidenceSignal[];
+  signals_silent: string[];
+  layer_disagreement: number;
+  disagreement_note?: string;
+  activity?: Record<string, unknown>;
+  comparison?: EvidenceComparison;
+}
+
+export interface CaseNote {
+  account: string;
+  recommendation: Recommendation;
+  confidence: number;
+  headline: string;
+  rationale: string;
+  what_would_settle_it: string;
+  priority: number;
+  source: "model" | "template_fallback" | "error";
+  fallback_reason?: string;
+  evidence?: EvidencePacket;
+}
