@@ -21,6 +21,7 @@ import scoring  # noqa: E402
 
 from detection.investigator import investigate, triage_queue  # noqa: E402
 from detection.detector import SCORING_BANDS  # noqa: E402
+from detection.streaming import replay as _stream_replay  # noqa: E402
 from detection.evaluation import (evaluate_detection,  # noqa: E402
                                   OPERATING_POINTS, PRIMARY_OPERATING_POINT)
 
@@ -331,6 +332,38 @@ def evaluation(operating_point: str = PRIMARY_OPERATING_POINT, top_n: int = 10):
     if scored is None:
         return {"available": False, "reason": "no data loaded"}
     return evaluate_detection(scored, operating_point=operating_point, top_n=top_n)
+
+
+_replay_cache = {}
+
+
+@app.get("/v1/stream/replay")
+def stream_replay(checkpoints: int = 20, include_flagged: bool = True):
+    """Windowed replay of the stream (ported from V2's streaming module):
+    rescored at `checkpoints` points with the mule profile. Returns a
+    timeline for animating detection, per-chain first-detection latency and
+    the share of each chain's cash-out that was still preventable.
+
+    Rebuilds features at every checkpoint, so the first call takes ~15s on
+    the default dataset; results are cached until the data changes."""
+    if not 2 <= checkpoints <= 50:
+        raise HTTPException(status_code=400, detail="checkpoints must be 2-50")
+    df, scored = scoring.get_scored()
+    if scored is None:
+        return {"available": False, "reason": "no data loaded"}
+    key = (len(df), str(df["timestamp"].max()), checkpoints, scoring.PROFILE)
+    if key not in _replay_cache:
+        try:
+            res = _stream_replay(df, checkpoints=checkpoints, profile=scoring.PROFILE)
+        except ValueError as e:
+            return {"available": False, "reason": str(e)}
+        _replay_cache.clear()
+        _replay_cache[key] = res
+    res = _replay_cache[key]
+    if not include_flagged:
+        res = {**res, "timeline": [{k: v for k, v in p.items() if k != "flagged"}
+                                   for p in res["timeline"]]}
+    return {"available": True, **res}
 
 
 @app.get("/sweep")

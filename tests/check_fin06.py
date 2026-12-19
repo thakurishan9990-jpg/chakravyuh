@@ -279,8 +279,46 @@ def step5_agent(c=None):
     return c
 
 
+def step6_streaming(c=None):
+    print("Step 6 - streaming replay")
+    import json
+    import time
+    c = c or _client()
+    t = time.time()
+    r = c.get("/v1/stream/replay", params={"checkpoints": 20})
+    took = time.time() - t
+    check("/v1/stream/replay responds", r.status_code == 200, f"{took:.1f}s")
+    res = r.json()
+    json.dumps(res)
+    sm = res["summary"]
+    check("replay tracks mule chains", sm["target_kind"] == "mule_chain")
+    check("20 checkpoints replayed", sm["checkpoints"] == 20)
+    check("every planted chain caught during replay",
+          sm["chains_caught"] == sm["chains_total"] == 6)
+    check("no non-mule reaches YES at any checkpoint", sm["max_false_positive_yes"] == 0)
+    check("no legit hub flagged at any checkpoint", sm["max_legit_hubs_flagged"] == 0)
+    tl = res["timeline"]
+    check("stream position increases monotonically",
+          all(a["transactions_seen"] < b["transactions_seen"] for a, b in zip(tl, tl[1:])))
+    check("detection unfolds over time (not all caught at checkpoint 1)",
+          tl[0]["tracked_caught_yes"] < tl[-1]["tracked_caught_yes"])
+    caught = [ch for ch in res["chains"] if ch["caught"]]
+    check("chains caught before all their cash left",
+          all(ch["cash_out_prevented_pct"] > 0 for ch in caught),
+          f"mean {sm['mean_cash_out_prevented_pct']}% of cash-out still preventable")
+    t = time.time()
+    c.get("/v1/stream/replay", params={"checkpoints": 20})
+    check("second call served from cache", time.time() - t < 2)
+    slim = c.get("/v1/stream/replay", params={"include_flagged": False}).json()
+    check("include_flagged=false drops per-checkpoint account lists",
+          "flagged" not in slim["timeline"][0])
+    check("checkpoints out of range rejected",
+          c.get("/v1/stream/replay", params={"checkpoints": 1}).status_code == 400)
+    return c
+
+
 if __name__ == "__main__":
-    steps = sys.argv[1:] or ["1", "2", "3", "4", "5"]
+    steps = sys.argv[1:] or ["1", "2", "3", "4", "5", "6"]
     if "1" in steps:
         step1_dataset()
     if "2" in steps:
@@ -291,5 +329,7 @@ if __name__ == "__main__":
     if "4" in steps:
         c = step4_metrics(c)
     if "5" in steps:
-        step5_agent(c)
+        c = step5_agent(c)
+    if "6" in steps:
+        step6_streaming(c)
     print(f"\nALL {len(RESULTS)} CHECKS PASSED")
