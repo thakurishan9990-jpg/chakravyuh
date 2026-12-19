@@ -4,7 +4,8 @@ import os
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.abspath(os.path.join(_THIS_DIR, "..", "data"))
 os.makedirs(DATA_DIR, exist_ok=True)
-DB_PATH = os.path.join(DATA_DIR, "transactions.db")
+# CHAKRAVYUH_DB points tests at a throwaway database: /simulate clears the table
+DB_PATH = os.environ.get("CHAKRAVYUH_DB") or os.path.join(DATA_DIR, "transactions.db")
 
 
 def get_conn():
@@ -51,6 +52,19 @@ def init_db():
                       ("chain_id", "TEXT")]:
         if col not in existing:
             conn.execute(f"ALTER TABLE transactions ADD COLUMN {col} {decl}")
+    # Analyst decisions. Kept apart so reloading a dataset does not erase them.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            note TEXT NOT NULL,
+            "by" TEXT NOT NULL,
+            timestamp TEXT NOT NULL
+        )
+        """
+    )
     conn.commit()
     conn.close()
 
@@ -117,3 +131,20 @@ def clear_transactions():
     conn.execute("DELETE FROM transactions")
     conn.commit()
     conn.close()
+
+
+def insert_feedback(row: dict):
+    conn = get_conn()
+    conn.execute('INSERT INTO feedback (account_id, action, note, "by", timestamp) '
+                 "VALUES (:account_id, :action, :note, :by, :timestamp)", row)
+    conn.commit()
+    conn.close()
+    return row
+
+
+def fetch_feedback(limit=100):
+    conn = get_conn()
+    rows = conn.execute('SELECT account_id, action, note, "by", timestamp FROM feedback '
+                        "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]

@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from datetime import datetime
@@ -26,11 +28,21 @@ from detection.graph import build_graph, SCOPES as GRAPH_SCOPES  # noqa: E402
 from detection.evaluation import (evaluate_detection,  # noqa: E402
                                   OPERATING_POINTS, PRIMARY_OPERATING_POINT)
 
-app = FastAPI(title="Mock UPI Gateway")
+from frontend_api import router as frontend_router, warm_up  # noqa: E402
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    # The frontend gives up on a request after 3.5s; scoring takes ~2s.
+    warm_up()
+    yield
+
+
+app = FastAPI(title="Mock UPI Gateway", lifespan=lifespan)
+app.include_router(frontend_router)
 
 # Allows the React dev server (localhost:5173 / :3000) and the deployed
-# Vercel dashboard (production alias + hashed preview URLs) to call this
-# API directly instead of only through the Streamlit TestClient in-process path.
+# Vercel dashboard (production alias + hashed preview URLs) to call this API.
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 
 app.add_middleware(
