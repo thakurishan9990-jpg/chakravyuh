@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { api } from "../src/api/client.js";
+import { demoSources } from "../src/api/source.js";
 import * as mock from "../src/mock/index.js";
 test("API first and offline fallback", async (t) => {
   t.mock.method(console, "warn", () => {});
   t.mock.method(globalThis, "fetch", async (url) => Response.json({ url }));
   assert.equal((await api.summary()).url, "http://localhost:8000/api/summary");
+  assert.deepEqual(demoSources(), []);
   fetch.mock.mockImplementation(async () => {
     throw Error("offline");
   });
@@ -38,6 +40,20 @@ test("API first and offline fallback", async (t) => {
   assert.equal((await api.falsePositives()).feedback_log.length, 1);
   assert.equal((await api.metrics()).thresholds.length, 101);
   assert.ok(console.warn.mock.callCount() > 0, "fallback is announced");
+  assert.deepEqual(demoSources().sort(), [
+    "account",
+    "alerts",
+    "cryptoFlows",
+    "falsePositives",
+    "feedback",
+    "graph",
+    "investigate",
+    "metrics",
+    "summary",
+  ]);
+  fetch.mock.mockImplementation(async () => Response.json({}));
+  await api.metrics();
+  assert.ok(!demoSources().includes("metrics"), "cleared by a real answer");
 });
 test("a 4xx answer is never replaced by mock data", async (t) => {
   const warn = t.mock.method(console, "warn", () => {});
@@ -87,6 +103,8 @@ test("stream replays backend transfers in order, pages, and stops", async (t) =>
     rows.map((_, i) => "REAL-" + i),
   );
   assert.deepEqual(asked.slice(0, 2), [null, "200"]);
+  assert.ok(rows.every((r) => !r.demo));
+  assert.ok(!demoSources().includes("feed"));
   assert.ok(rows.every((r, i) => !i || r.timestamp >= rows[i - 1].timestamp));
   for (const r of rows.filter((x) => x.alert)) {
     assert.equal(r.alert.timestamp, r.timestamp);

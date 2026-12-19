@@ -1,0 +1,34 @@
+/* Blue is used for nothing else, so demo data cannot pass for a real result */
+.demoPanel {
+  position: relative;
+  border: 1px dashed #7fbcff !important;
+}
+.demoTag {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 11px 4px;
+  border-radius: 0 0 8px 8px;
+  background: #7fbcff;
+  color: #08192b;
+  font: 650 10px var(--mono);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.demoStatus b {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 15px;
+  border-radius: 40px;
+  background: #7fbcff;
+  color: #08192b;
+  font: 650 12px var(--mono);
+}
+.demoStatus svg {
+  width: 15px;
+  height: 15px;
+}

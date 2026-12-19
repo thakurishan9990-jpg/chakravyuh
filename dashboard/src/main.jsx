@@ -32,6 +32,7 @@ import Scene from "./Scene";
 import Select from "./Select";
 import "./style.css";
 import { Overview, Live, Title, icons } from "./Console";
+import { DemoStatus, DemoTag, useDemo } from "./Demo";
 
 const routes = {
   "/command": "Overview",
@@ -67,15 +68,17 @@ function Brand() {
     </Link>
   );
 }
-function Tile({ children, className = "" }) {
+function Tile({ children, className = "", source }) {
+  const demo = useDemo(source);
   return (
     <motion.section
-      className={"tile " + className}
+      className={"tile " + className + (demo ? " demoPanel" : "")}
       initial={{ opacity: 0, y: 22, rotateX: 8 }}
       whileInView={{ opacity: 1, y: 0, rotateX: 0 }}
       viewport={{ once: true, margin: "240px 0px" }}
       transition={{ duration: 0.45 }}
     >
+      <DemoTag show={demo} />
       {children}
     </motion.section>
   );
@@ -218,11 +221,11 @@ function Home({ data }) {
     </div>
   );
 }
-function Stats({ values }) {
+function Stats({ values, source }) {
   return (
     <div className="stats">
       {values.map(([name, val]) => (
-        <Tile key={name}>
+        <Tile key={name} source={source}>
           <small>{name}</small>
           <strong>{val}</strong>
         </Tile>
@@ -254,7 +257,7 @@ function Network({ data, bank, id }) {
   const link = graph.edges.includes(edge) ? edge : null;
   return (
     <div className="grid wide">
-      <Tile className="mapBox">
+      <Tile className="mapBox" source="graph">
         <div className="row spread">
           <small>
             {graph.nodes.length} accounts · {graph.edges.length} transfers
@@ -289,7 +292,7 @@ function Network({ data, bank, id }) {
           <Badge value="CLEAR" />
         </div>
       </Tile>
-      <Tile>
+      <Tile source="graph">
         <small>Inspector</small>
         {link ? (
           <>
@@ -361,7 +364,7 @@ function Account({ id }) {
   return (
     <>
       <div className="grid split">
-        <Tile>
+        <Tile source="account">
           <small>{a.bank}</small>
           <h3>{a.id}</h3>
           <div className="row">
@@ -383,7 +386,7 @@ function Account({ id }) {
             Run investigation <ArrowUpRight />
           </Link>
         </Tile>
-        <Tile>
+        <Tile source="account">
           <h3>Money trail</h3>
           {a.trail.map((r, i) => (
             <Link className="hop" key={i} to={path(r.to)}>
@@ -401,7 +404,7 @@ function Account({ id }) {
           {!a.trail.length && <p>No transfers recorded.</p>}
         </Tile>
       </div>
-      <Tile>
+      <Tile source="account">
         <h3>Merchant comparison</h3>
         <Table
           columns={["Measure", "Account", "Typical merchant"]}
@@ -449,7 +452,7 @@ function Investigator({ id, data }) {
   ];
   return (
     <div className="grid split">
-      <Tile>
+      <Tile source="graph">
         <small>Investigation scope</small>
         <h3>Evidence assistant</h3>
         <Select
@@ -506,7 +509,7 @@ function Investigator({ id, data }) {
           Run analysis <Activity />
         </button>
       </Tile>
-      <Tile>
+      <Tile source={result?.report && "investigate"}>
         <h3>Case report</h3>
         {result?.report ? (
           <>
@@ -559,6 +562,7 @@ function Crypto({ data, id }) {
       <div className="grid three">
         {wallets.map((w) => (
           <Tile
+            source="cryptoFlows"
             className={
               id.toLowerCase() === w.address.toLowerCase() ? "focus" : ""
             }
@@ -603,7 +607,7 @@ function Crypto({ data, id }) {
         !wallets.some((w) => w.address.toLowerCase() === id.toLowerCase()) && (
           <p>Wallet not found.</p>
         )}
-      <Tile>
+      <Tile source="cryptoFlows">
         <h3>Transfer links</h3>
         {links.map((l, i) => (
           <div key={i} className="line">
@@ -641,7 +645,7 @@ function Lab({ data, saveReview }) {
   }
   return (
     <>
-      <Tile>
+      <Tile source="falsePositives">
         <h3>High-volume accounts cleared</h3>
         <Table
           columns={["Account", "Bank", "Business", "Volume", "Reason"]}
@@ -655,7 +659,7 @@ function Lab({ data, saveReview }) {
         />
       </Tile>
       <div className="grid split">
-        <Tile>
+        <Tile source="graph">
           <h3>Record a review</h3>
           <Select
             aria-label="Review account"
@@ -684,13 +688,14 @@ function Lab({ data, saveReview }) {
             ))}
           </div>
         </Tile>
-        <Tile>
+        <Tile source={records.some((r) => r.demo) || "falsePositives"}>
           <h3>Feedback log</h3>
           {!records.length && <p>No reviews this session.</p>}
           {records.map((r, i) => (
             <div className="hop" key={i}>
               <code>
                 {r.account_id} · {clock(r.timestamp)}
+                {r.demo && " · Demo, not saved"}
               </code>
               <p>{r.note}</p>
               <Badge value={r.action} />
@@ -711,6 +716,7 @@ function Performance({ data: { metrics: m } }) {
   return (
     <>
       <Stats
+        source="metrics"
         values={[
           ["Precision", pct(r.precision)],
           ["Recall", pct(r.recall)],
@@ -718,7 +724,7 @@ function Performance({ data: { metrics: m } }) {
         ]}
       />
       <div className="grid split">
-        <Tile>
+        <Tile source="metrics">
           <h3>Risk threshold · {r.threshold}</h3>
           <input
             aria-label="Risk threshold"
@@ -731,7 +737,7 @@ function Performance({ data: { metrics: m } }) {
             accounts with planted mule chains and legitimate hubs.
           </p>
         </Tile>
-        <Tile>
+        <Tile source="metrics">
           <h3>Baseline confusion matrix</h3>
           <div className="matrix">
             {Object.entries(m.confusion).map(([k, v]) => (
@@ -742,7 +748,7 @@ function Performance({ data: { metrics: m } }) {
           </div>
         </Tile>
       </div>
-      <Tile>
+      <Tile source="metrics">
         <h3>Bank benchmarks · baseline</h3>
         <Table
           columns={["Bank", "Precision", "Recall", "False positives"]}
@@ -921,6 +927,7 @@ function App() {
               onChange={(e) => type(e.target.value)}
             />
           </form>
+          <DemoStatus />
           <small>
             <i /> Synthetic simulation
           </small>

@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { banks } from "./api/client";
 import { rupees, ago } from "./lib/format";
+import { DemoTag, useDemo } from "./Demo";
 import "./console.css";
 export const icons = [
   Layers,
@@ -82,36 +83,46 @@ function Count({ value }) {
   }, [value, reduce]);
   return <span ref={span}>{value}</span>;
 }
-function Panel({ children, kind = "" }) {
+function Panel({ children, kind = "", source }) {
+  const demo = useDemo(source);
   return (
     <motion.section
       initial={{ opacity: 0.45, y: 18, rotateX: 6 }}
       whileInView={{ opacity: 1, y: 0, rotateX: 0 }}
       viewport={{ once: true, margin: "240px 0px" }}
       transition={{ duration: 0.52 }}
-      className={"panel3 " + kind}
+      className={"panel3 " + kind + (demo ? " demoPanel" : "")}
     >
+      <DemoTag show={demo} />
       {children}
     </motion.section>
   );
 }
 function Metrics({ s, live }) {
+  const demo = { summary: useDemo("summary"), feed: useDemo("feed") };
   const cards = [
-    ["Accounts", s.accounts_monitored, Users, "/account"],
-    ["Banks", s.banks_connected, Landmark, "/network"],
-    ["Mule chains", s.active_mule_chains, GitBranch, "/network"],
-    ["Stream alerts", live, Radio, "/live"],
+    ["Accounts", s.accounts_monitored, Users, "/account", "summary"],
+    ["Banks", s.banks_connected, Landmark, "/network", "summary"],
+    ["Mule chains", s.active_mule_chains, GitBranch, "/network", "summary"],
+    ["Stream alerts", live, Radio, "/live", "feed"],
     [
       "False positives",
       (s.false_positive_rate * 100).toFixed(1) + "%",
       ChartPie,
       "/performance",
+      "summary",
     ],
   ];
   return (
     <div className="metrics">
-      {cards.map(([label, value, Icon, url], i) => (
-        <Link key={label} to={url} style={{ "--delay": i * 65 + "ms" }}>
+      {cards.map(([label, value, Icon, url, source], i) => (
+        <Link
+          key={label}
+          to={url}
+          className={demo[source] ? "demoPanel" : ""}
+          style={{ "--delay": i * 65 + "ms" }}
+        >
+          <DemoTag show={demo[source]} />
           <div>
             <small>{label}</small>
             <strong>
@@ -151,7 +162,7 @@ function BankScene({ flows, bank, filter, paused }) {
     ];
   };
   return (
-    <Panel kind="bankScene">
+    <Panel kind="bankScene" source="summary">
       <div className="rail3">
         <div>
           <small>Cross-bank volume</small>
@@ -384,7 +395,7 @@ function Alerts({ alerts, paused }) {
     (a) => mode === "All" || a.verdict === mode.toUpperCase(),
   );
   return (
-    <Panel kind="inbox">
+    <Panel kind="inbox" source={items.slice(0, 5).some((a) => a.demo)}>
       <div className="rail3">
         <h3>Alert queue</h3>
         <small>
@@ -443,7 +454,7 @@ export function Overview({
         <Alerts {...{ alerts, paused }} />
       </div>
       <div className="board">
-        <Panel>
+        <Panel source="summary">
           <div className="rail3">
             <h3>Risk distribution</h3>
             <small>All accounts</small>
@@ -470,7 +481,7 @@ export function Overview({
             ))}
           </div>
         </Panel>
-        <Panel>
+        <Panel source="summary">
           <div className="rail3">
             <h3>Transfer routes</h3>
             <Workflow />
@@ -643,11 +654,12 @@ export function Live({
     set(r);
     pause(true);
   }
+  const demo = filtered.slice(0, 36).some((r) => r.demo);
   const volume = filtered.slice(0, 36).reduce((n, r) => n + r.amount, 0);
   return (
     <>
       <div className="board">
-        <Panel kind="pulsePanel">
+        <Panel kind="pulsePanel" source={demo}>
           <div className="rail3">
             <small>
               <i />
@@ -704,7 +716,7 @@ export function Live({
             </div>
           </div>
         </Panel>
-        <Panel kind="inspect3">
+        <Panel kind="inspect3" source={!!t?.demo}>
           <div className="rail3">
             <h3>Transfer detail</h3>
             <ScanLine />
@@ -746,7 +758,7 @@ export function Live({
           )}
         </Panel>
       </div>
-      <Panel>
+      <Panel source={filtered.slice(0, 6).some((r) => r.demo)}>
         <div className="rail3">
           <div>
             <h3>Transfer stream</h3>

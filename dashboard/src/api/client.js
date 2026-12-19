@@ -1,4 +1,5 @@
 import * as mock from "../mock/index.js";
+import { mark } from "./source.js";
 export const banks = mock.banks;
 const base = (import.meta.env?.VITE_API_URL || "http://localhost:8000").replace(
   /\/$/,
@@ -8,7 +9,9 @@ export const offline = import.meta.env?.VITE_USE_MOCK === "true";
 // Case notes may be written by a remote model, so they get longer
 const TIMEOUT = 3500,
   INVESTIGATE_TIMEOUT = 60000;
-async function request(path, fallback, body, timeout = TIMEOUT) {
+// `name` is the endpoint's key in source.js, which the page uses to label
+// demo data
+async function request(name, path, fallback, body, timeout = TIMEOUT) {
   if (!offline) {
     const controller = new AbortController(),
       timer = setTimeout(() => controller.abort(), timeout);
@@ -24,7 +27,11 @@ async function request(path, fallback, body, timeout = TIMEOUT) {
             }
           : {}),
       });
-      if (res.ok) return res.status === 204 ? null : await res.json();
+      if (res.ok) {
+        const data = res.status === 204 ? null : await res.json();
+        mark(name, false);
+        return data;
+      }
       reason = "HTTP " + res.status;
       // A 4xx is the backend's answer (such as an unknown account). Synthetic
       // data must not replace it.
@@ -37,12 +44,20 @@ async function request(path, fallback, body, timeout = TIMEOUT) {
     if (refused) throw Error("/api/" + path + " failed: " + reason);
     console.warn("Using mock data for /api/" + path + " (" + reason + ")");
   }
-  return fallback();
+  const data = fallback();
+  mark(name, true);
+  return data;
 }
+const demoRow = (row) => ({ ...row, demo: true });
 const SEED = 36,
   GAP = 1200;
+function mockTransfer() {
+  const row = mock.transaction();
+  return { ...demoRow(row), alert: row.alert && demoRow(row.alert) };
+}
 function mockHistory() {
-  return Array.from({ length: SEED }, () => mock.transaction());
+  mark("feed", true);
+  return Array.from({ length: SEED }, mockTransfer);
 }
 // Stamp a transfer with the moment it appears: the live feed is a replay
 function arriving(row, at = Date.now()) {
@@ -57,10 +72,11 @@ function arriving(row, at = Date.now()) {
 const feed = { rows: [], next: null, loading: null, seeded: false };
 function loadFeed() {
   return (feed.loading ??= request(
+    "feed",
     "feed?limit=200" + (feed.next === null ? "" : "&after=" + feed.next),
     () => ({
-      transactions: Array.from({ length: 200 }, () => mock.transaction()),
-      next: null,
+      transactions: Array.from({ length: 200 }, mockTransfer),
+      next: feed.next,
     }),
   )
     .then((page) => {
@@ -77,26 +93,34 @@ export const api = {
           .map((row, i) => arriving(row, Date.now() - (SEED - i) * GAP))
           .reverse()
       : [],
-  summary: () => request("summary", mock.summary),
+  summary: () => request("summary", "summary", mock.summary),
   alerts: (limit = 20) =>
-    request("alerts?limit=" + limit, () => mock.alerts.slice(0, limit)),
-  graph: () => request("graph", () => mock.graph),
+    request("alerts", "alerts?limit=" + limit, () =>
+      mock.alerts.slice(0, limit).map(demoRow),
+    ),
+  graph: () => request("graph", "graph", () => mock.graph),
   account: (id) =>
-    request("accounts/" + encodeURIComponent(id), () => mock.account(id)),
+    request("account", "accounts/" + encodeURIComponent(id), () =>
+      mock.account(id),
+    ),
   investigate: (body) =>
     request(
+      "investigate",
       "investigate",
       () => mock.investigate(body),
       body,
       INVESTIGATE_TIMEOUT,
     ),
-  cryptoFlows: () => request("crypto/flows", () => mock.cryptoFlows),
-  falsePositives: () => request("false-positives", mock.falsePositives),
-  feedback: (body) => request("feedback", () => mock.feedback(body), body),
-  metrics: () => request("metrics", () => mock.metrics),
+  cryptoFlows: () =>
+    request("cryptoFlows", "crypto/flows", () => mock.cryptoFlows),
+  falsePositives: () =>
+    request("falsePositives", "false-positives", mock.falsePositives),
+  feedback: (body) =>
+    request("feedback", "feedback", () => demoRow(mock.feedback(body)), body),
+  metrics: () => request("metrics", "metrics", () => mock.metrics),
   stream: (fn, speed = 1) => {
     if (offline) {
-      const timer = setInterval(() => fn(mock.transaction()), GAP / speed);
+      const timer = setInterval(() => fn(mockTransfer()), GAP / speed);
       return () => clearInterval(timer);
     }
     let stopped = false;

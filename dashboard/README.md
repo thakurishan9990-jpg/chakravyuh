@@ -9,7 +9,7 @@ Run npm test for API fallback and transaction stream checks. Run npm run build t
 
 The example settings use the FastAPI backend in this repository. Set VITE_USE_MOCK=true to run without it. All data is synthetic in both modes. The live feed and case study are simulations. Feedback in mock mode is in memory. The investigator uses scripted evidence in mock mode. Try ACC-NF-20417. Select graph nodes or lines to inspect them. Drag to orbit, use arrow keys on a focused canvas, or use the account selector. Zoom controls are inside the map.
 
-With VITE_USE_MOCK=false the client calls /api on VITE_API_URL. If a request times out, cannot connect or returns a 5xx, the client uses mock data for it and logs a console warning naming the endpoint. A 4xx is shown as an error. The crypto bridge always uses mock data because the backend has no wallet data. The live feed replays stored transfers and stamps each with the time it appears.
+With VITE_USE_MOCK=false the client calls /api on VITE_API_URL. If a request times out, cannot connect or returns a 5xx, the client uses mock data for it, logs a console warning naming the endpoint, and marks every affected panel and the top bar with a blue "Demo data" badge. A 4xx is shown as an error. The crypto bridge always uses mock data because the backend has no wallet data. The live feed replays stored transfers and stamps each with the time it appears.
 
 ## Scrolling console
 The landing page leads into eight sections on one scrollable page. The sticky tab bar jumps between sections. The Overview bank towers filter connected routes, alerts, the feed and the account graph. The tower heights represent outgoing volume. Use All banks to reset the filter.
