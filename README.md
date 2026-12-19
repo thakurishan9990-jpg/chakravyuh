@@ -1,41 +1,166 @@
 # Chakravyuh
 
-**UPI Ponzi scheme detection for PSP integration.**
+**Cross-bank mule network detection. HACKDAY 2.0, problem FIN06.**
 
-In the Mahabharata, a *chakravyuh* is a spiral battle formation — easy to
-enter, nearly impossible to leave. A Ponzi scheme has the same shape: money
-flows inward from many victims, a trickle flows back out, and the structure
-holds until it collapses. This system detects that shape in UPI transaction
-streams and flags it for human review.
+A *chakravyuh* is a spiral battle formation: easy to enter, nearly impossible
+to leave. Mule networks do the same to stolen money. Chakravyuh follows it
+across banks and explains every account it flags.
 
-## Quick start
+> **All data is synthetic.** Accounts, banks, transfers and labels come from our
+> own generator. The live feed is a **replay** of stored transfers with shifted
+> timestamps, not real-time traffic. See [What is simulated](#what-is-simulated).
+
+## The problem
+
+Fraud proceeds rarely stay in the account that receives them. They pass through
+a chain of mule accounts, often at different banks, and leave as cash within
+hours. Each bank sees only its own hop, and one hop looks like an ordinary
+transfer. The pattern shows only when the hops are joined up.
+
+Simple rules also catch the wrong people. A busy merchant receives money from
+hundreds of strangers, and a payroll account empties itself in a morning. Both
+are legitimate.
+
+## Our approach
+
+1. **Measure behaviour** for each account: how fast money leaves, how much
+   stays, and who it comes from and goes to.
+2. **Trace the money** from hop to hop across banks to find chains.
+3. **Score** each account 0-100 from weighted rules and an anomaly model.
+4. **Explain** every verdict with reason codes, the measured value and the
+   points it added.
+5. **Leave the decision to a person.** The system flags accounts for review. It
+   does not block payments.
+
+### Signals and reason codes
+
+| Reason code | Fires when | Weight |
+|---|---|---|
+| `RAPID_PASSTHROUGH` | 80% of a typical payment in has left within 6 hours, repeatedly | 0.30 |
+| `CHAIN_DEPTH_<n>` | The account relays money in a traced chain of 3+ hops, more than once | 0.25 |
+| `LOW_BALANCE_RETENTION` | Under 30% of incoming money is still there after 24 hours, repeatedly | 0.20 |
+| `CROSS_BANK_CHAIN_DEPTH_<n>` | That chain crosses a bank boundary | 0.15 |
+| `FAN_IN_FAN_OUT_SPIKE` | 3+ senders in and 2+ receivers out on one day, with the money passing through | 0.10 |
+
+Supporting codes such as `PASSTHROUGH_RATIO`, `SAME_DAY_TURNOVER` and
+`IMPOSSIBLE_TRAVEL` add smaller evidence. Ponzi payout signals from the first
+version of this project are still reported, but cannot drive a mule verdict.
+
+"Repeatedly" matters. It separates a mule from a one-off payroll run, and from a
+fraud victim who paid into a chain once.
+
+### Score and verdict
+
+```
+risk score = 60% weighted rules + 40% Isolation Forest anomaly score
+```
+
+| Verdict | Rule |
+|---|---|
+| **CONFIRMED** | Score of 70 or more, and at least 3 independent signals |
+| **REVIEW** | Score of 30-69, or the evidence is thin or conflicting |
+| **CLEAR** | Score below 30, or no mule signal fired |
+
+The anomaly model cannot flag an account by itself. Every alert traces back to a
+stated rule.
+
+## Results
+
+Measured against the generator's planted labels, which the detector never sees.
+
+| Dataset | Flagged as | Precision | Recall | False positive rate |
+|---|---|---|---|---|
+| Demo dataset (seed 42, 360 accounts, 36 mules) | CONFIRMED | 100% | 97.2% | 0.0% |
+| | CONFIRMED or REVIEW | 90.0% | 100% | 1.2% |
+| 20 other generated datasets, pooled | CONFIRMED | 99.9% | 94.9% | 0.02% |
+| | CONFIRMED or REVIEW | 91.7% | 100% | 1.1% |
+
+- Across the 20 other datasets, all 120 planted chains were detected and none of
+  the 240 merchant and payroll hubs was confirmed as a mule. The lowest recall
+  on a single dataset was 85.7%.
+- Rule thresholds were set on seed 42, so the second group is the fairer test.
+- **These are not real-world accuracy figures.** The same generator made every
+  dataset, and the detector was designed for the patterns it plants.
+
+The Performance page opens at a score threshold of 80, where recall is 86.1%.
+The table above uses verdicts.
+
+Reproduce: `PYTHONPATH=. venv/bin/python tests/evaluate_seeds.py`
+
+## Architecture
+
+```
+generator/        synthetic accounts, banks, hubs and planted mule chains
+    |
+mock_api/db.py    SQLite: transactions, analyst feedback
+    |
+detection/        features.py      signals and hop-by-hop tracing
+    |             detector.py      rules, anomaly model, verdicts, reason codes
+    |             evaluation.py    precision, recall, FPR
+    |             investigator.py  case notes (Gemini, or a built-in template)
+    |             streaming.py     detection-latency replay
+    |             graph.py         account network
+    |
+mock_api/         app.py           FastAPI, detector endpoints
+    |             frontend_api.py  /api/* in the dashboard's format
+    |
+dashboard/        React + Vite console
+```
+
+The case-note agent only writes explanations. It never sets or changes a score.
+
+| Dashboard section | Endpoint |
+|---|---|
+| Landing case study | `GET /api/case-study` |
+| Overview | `GET /api/summary`, `GET /api/alerts` |
+| Live feed | `GET /api/feed` |
+| Network | `GET /api/graph` |
+| Accounts | `GET /api/accounts/{id}` |
+| Investigator | `POST /api/investigate` |
+| Review lab | `GET /api/false-positives`, `POST /api/feedback` |
+| Performance | `GET /api/metrics` |
+| Crypto bridge | None yet, shows demo data |
+
+Interactive API docs are at `/docs` on the running API.
+
+## Run it
+
+Needs Python 3 and Node.js 22.12 or 24.
 
 ```bash
-chmod +x start.sh
 ./start.sh
 ```
 
-Opens at http://localhost:5173, with the API on http://localhost:8000
+The dashboard opens at http://localhost:5173 and the API at
+http://localhost:8000. If a port is taken, use
+`API_PORT=8001 WEB_PORT=3000 ./start.sh`. The API accepts browser requests from
+ports 5173 and 3000.
 
-Manual equivalent, in two terminals:
+<details>
+<summary>Manual setup</summary>
 
 ```bash
-# 1. API
+# Terminal 1: API
 python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 PYTHONPATH=. uvicorn mock_api.app:app --port 8000
 
-# 2. Dashboard
+# Once, if the database is empty (this replaces any stored transactions)
+curl -X POST "http://localhost:8000/simulate?mode=mule"
+
+# Terminal 2: dashboard
 cd dashboard
 cp .env.example .env
 npm ci
 npm run dev
 ```
 
-With an empty database, load the mule dataset once:
-`curl -X POST "http://localhost:8000/simulate?mode=mule"`
+</details>
 
-Checks (they use a temporary database):
+Optional: set `GEMINI_API_KEY` for AI-written case notes. Without it, a
+rule-based template writes them and the report says so.
+
+### Checks
 
 ```bash
 CHAKRAVYUH_DB=$(mktemp) PYTHONPATH=. venv/bin/python tests/check_fin06.py
@@ -43,116 +168,27 @@ PYTHONPATH=. venv/bin/python tests/check_api.py
 (cd dashboard && npm test)
 ```
 
-## Detection signals
+## What is simulated
 
-Four independent signal families. Each is individually weak; together they
-are strong.
+- **Transactions, accounts and banks.** The five bank names are fictional.
+  Ticket sizes are calibrated to published NPCI and RBI figures, as described in
+  [CALIBRATION.md](CALIBRATION.md).
+- **Timestamps.** Stored dates are shifted by whole days so the dataset looks
+  recent. Gaps between transfers are unchanged.
+- **The live feed.** It replays stored transfers, starting at the busiest
+  stretch, and stamps each with the time it appears. Flags use verdicts from the
+  full dataset, so the feed shows what is flagged, not how early. For detection
+  latency, see [tests/streaming_results.md](tests/streaming_results.md).
+- **Crypto bridge.** The dataset has no wallets, so this section uses sample
+  data.
+- **Demo data badge.** Any panel without a backend answer shows sample data with
+  a blue "Demo data" badge, and the top bar names the section.
 
-**1. Payout ratio consistency** (strongest signal)
+## Limitations
 
-A Ponzi pays every victim the same rate, mechanically. Counting payouts that
-land in the 4-12% band is not enough on its own - a busy normal account hits
-that band by coincidence. We measure whether the matches cluster on a
-*single* repeated ratio. `ratio_consistency` near 1.0 means one fixed rate is
-being applied over and over.
-
-**2. Timing regularity**
-
-Human-run businesses pay at irregular times. Scheme payouts run on a
-scheduler, giving near-zero variance between payout times.
-
-**3. Geography and money velocity**
-
-- `impossible_trips` - consecutive transactions needing over 900 km/h travel
-- `distinct_cities` - operating from an implausible number of locations
-- `median_hold_hours` - how long funds sit before moving on
-- `passthrough_ratio` - money out over money in; near 1.0 means pass-through
-
-**4. Merchant category risk**
-
-Crypto, investment, forex and gaming carry elevated base risk. Normal users
-transact in these categories too, so this is corroborating evidence only,
-never a standalone trigger.
-
-## How scoring works
-
-```
-rule_score = weighted sum of triggered rules   (explainable)
-ml_score   = Isolation Forest anomaly score    (unsupervised)
-risk_score = 0.6 * rule_score + 0.4 * ml_score
-```
-
-The ML layer refines *ranking* but cannot raise an alert on its own. An
-account with no rule evidence is capped below the review threshold. Without
-that gate, an unsupervised model flags its contamination rate on every run
-and buries the review team in false positives. Every alert traces back to a
-stated rule.
-
-Tiers: below 0.4 safe, 0.4 to 0.7 review, 0.7 and above high risk.
-
-## Measured performance
-
-On 13,342 synthetic transactions across 723 accounts, with 3 scheme
-operators in the ground truth:
-
-| Tier | Precision | Recall | False positive rate |
-|---|---|---|---|
-| High risk (>= 0.7) | 100% | 100% | 0.0% |
-| Review (>= 0.4) | 12.5% | 100% | 2.9% |
-
-Review-tier precision is low because the base rate is low - 3 fraudulent
-accounts out of 723. That is realistic and expected: a review queue is meant
-to be over-inclusive, and 21 accounts is a workable manual queue. The
-high-risk tier is what would trigger action, and it is clean.
-
-Tuning history, worth mentioning in the pitch: the first version flagged 158
-accounts at a 21.9% false positive rate. Two fixes brought that to 24 and
-2.9% - requiring ratio *consistency* rather than any ratio match, and fixing
-the generator so normal users travel and stay in a city rather than
-teleporting between cities on every transaction, which was manufacturing
-fake impossible-travel alerts.
-
-## Project layout
-
-```
-mock_api/    FastAPI gateway and SQLite storage
-generator/   Synthetic transactions with geo and category metadata
-detection/   Feature engineering and the scoring engine
-dashboard/   React + Vite console
-data/        SQLite database, created automatically
-```
-
-## Endpoints
-
-| Endpoint | Purpose |
-|---|---|
-| `GET /health` | Liveness check |
-| `POST /simulate` | Generate and load a dataset |
-| `GET /transactions` | All stored transactions |
-| `POST /transaction` | Insert one transaction |
-| `GET /verify/{vpa}` | Simulated VPA reputation lookup |
-| `GET /cities`, `GET /categories` | Reference data |
-| `/api/summary`, `/api/alerts`, `/api/graph`, `/api/accounts/{id}` | Dashboard views (`mock_api/frontend_api.py`) |
-| `POST /api/investigate`, `POST /api/feedback` | Case reports and analyst decisions |
-| `/api/false-positives`, `/api/metrics`, `/api/feed` | Cleared hubs, detector metrics, live feed replay |
-
-## Limitations - state these in the pitch
-
-**Data is synthetic.** No real UPI transaction data is publicly available.
-The generator models documented Ponzi behaviour: fixed-rate payouts,
-accelerating recruitment, scheduled timing. Ground truth is known because we
-generated it, which is exactly what makes the precision and recall numbers
-meaningful.
-
-**`/verify` is not a real Paytm or PhonePe API.** No public "is this VPA a
-scam" endpoint exists. Those APIs are for merchants to accept payments and
-require full KYC onboarding. This endpoint demonstrates the integration
-*shape* a PSP-side reputation service would take.
-
-**UPI payloads carry no GPS.** Real PSPs derive approximate location from
-device and IP data. The geo signals model that enrichment layer and would
-require the PSP to supply it.
-
-**This flags, it does not block.** Stopping a UPI payment requires NPCI and
-bank-level integration. Position it as something a PSP could plug into an
-existing fraud pipeline, with human review before any action is taken.
+- Joining hops across banks assumes the banks share transaction data or a common
+  operator does the analysis. This project does not solve that data sharing.
+- Real mules adapt. Holding money for days or moving small amounts would weaken
+  the signals above.
+- The API has no login. Anyone who can reach it can replace the dataset, so it
+  is suitable for demos only.

@@ -1,7 +1,7 @@
 {
   "name": "chakravyuh",
   "version": "1.0.0",
-  "description": "**UPI Ponzi scheme detection for PSP integration.**",
+  "description": "Cross-bank mule network detection (HACKDAY 2.0, FIN06)",
   "main": "index.js",
   "directories": {
     "test": "tests"
