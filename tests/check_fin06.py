@@ -204,12 +204,48 @@ def step3_reason_codes():
     return c
 
 
+def step4_metrics(c=None):
+    print("Step 4 - evaluation / metrics")
+    import json
+    c = c or _client()
+    r = c.get("/v1/evaluation")
+    check("/v1/evaluation responds", r.status_code == 200)
+    e = r.json()
+    json.dumps(e)  # must be JSON-clean
+    check("evaluation is against mule labels", e["label"] == "is_mule")
+    sm = e["summary"]
+    for k in ("precision", "recall", "false_positive_rate", "f1"):
+        check(f"summary has {k} in [0,1]", 0 <= sm[k] <= 1, f"{sm[k]}")
+    check("all four operating points reported", len(e["operating_points"]) == 4)
+    yes, rev = e["operating_points"]["verdict_yes"], e["operating_points"]["verdict_yes_or_maybe"]
+    check("review queue recall >= auto-escalate recall", rev["recall"] >= yes["recall"])
+    tp, fp, fn, tn = yes["true_positives"], yes["false_positives"], yes["false_negatives"], yes["true_negatives"]
+    check("confusion matrix sums to account count", tp + fp + fn + tn == sm["accounts"])
+    check("legit hub view present", e["legit_hubs"]["total"] >= 10)
+    check("chain view covers every planted chain", e["chains"]["total"] == 6)
+    # Cross-check against an independent recomputation from /accounts
+    accts = c.get("/accounts").json()["accounts"]
+    tp2 = sum(1 for a in accts if a["verdict"] == "YES" and a["is_mule"] == 1)
+    fp2 = sum(1 for a in accts if a["verdict"] == "YES" and a["is_mule"] == 0)
+    check("TP/FP match independent recount from /accounts", (tp, fp) == (tp2, fp2))
+    check("bad operating point is rejected",
+          c.get("/v1/evaluation", params={"operating_point": "x"}).status_code == 400)
+    print("    summary:", json.dumps(sm))
+    print("    hubs:", json.dumps({k: v for k, v in e["legit_hubs"].items() if k != "by_kind"}))
+    print("    chains:", e["chains"]["detected"], "/", e["chains"]["total"], "detected,",
+          e["chains"]["fully_detected"], "fully")
+    return c
+
+
 if __name__ == "__main__":
-    steps = sys.argv[1:] or ["1", "2", "3"]
+    steps = sys.argv[1:] or ["1", "2", "3", "4"]
     if "1" in steps:
         step1_dataset()
     if "2" in steps:
         step2_signals()
+    c = None
     if "3" in steps:
-        step3_reason_codes()
+        c = step3_reason_codes()
+    if "4" in steps:
+        step4_metrics(c)
     print(f"\nALL {len(RESULTS)} CHECKS PASSED")

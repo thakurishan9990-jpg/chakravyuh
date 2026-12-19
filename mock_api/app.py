@@ -21,6 +21,8 @@ import scoring  # noqa: E402
 
 from detection.investigator import investigate, triage_queue  # noqa: E402
 from detection.detector import SCORING_BANDS  # noqa: E402
+from detection.evaluation import (evaluate_detection,  # noqa: E402
+                                  OPERATING_POINTS, PRIMARY_OPERATING_POINT)
 
 app = FastAPI(title="Mock UPI Gateway")
 
@@ -315,6 +317,22 @@ def get_metrics(threshold: float = 0.4):
     return scoring.evaluate(scored, threshold=threshold)
 
 
+@app.get("/v1/evaluation")
+def evaluation(operating_point: str = PRIMARY_OPERATING_POINT, top_n: int = 10):
+    """Metrics panel: precision / recall / false-positive rate against the
+    synthetic ground truth, at several operating points, plus legit-hub false
+    positives and per-chain detection. operating_point picks which one the
+    summary, hub and chain views use: verdict_yes (default),
+    verdict_yes_or_maybe, score_ge_70, score_ge_40."""
+    if operating_point not in OPERATING_POINTS:
+        raise HTTPException(status_code=400,
+                            detail=f"operating_point must be one of {sorted(OPERATING_POINTS)}")
+    _, scored = scoring.get_scored()
+    if scored is None:
+        return {"available": False, "reason": "no data loaded"}
+    return evaluate_detection(scored, operating_point=operating_point, top_n=top_n)
+
+
 @app.get("/sweep")
 def threshold_sweep():
     """Precision/recall/FPR across a range of thresholds, to justify a
@@ -343,6 +361,10 @@ def diagnostics():
     return {
         "has_data": True,
         "ground_truth_operators": int(scored["is_scam"].sum()) if "is_scam" in scored.columns else 0,
+        "ground_truth_mules": int(scored["is_mule"].sum()) if "is_mule" in scored.columns else 0,
+        "legit_hubs": int((scored["role"] == "legit_hub").sum()) if "role" in scored.columns else 0,
+        "banks": sorted(scored["bank_id"].dropna().unique().tolist()) if "bank_id" in scored.columns else [],
+        "profile": scoring.PROFILE,
         "geo_enrichment": bool(df["lat"].notna().any()) if "lat" in df.columns else False,
         "distinct_categories": int(df["category"].nunique()) if "category" in df.columns else 0,
         "feature_columns": len(scored.columns),
