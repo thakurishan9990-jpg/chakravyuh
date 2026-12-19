@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Vector3, Euler, Matrix4, TorusKnotGeometry } from "three";
 import { Minus, Plus, RotateCcw, Pause, Play, Move3d } from "lucide-react";
 import { useReducedMotion } from "framer-motion";
+import { positions, fitView, SWAY } from "./lib/layout";
 
 // A perspective camera and depth-sorted canvas renderer also work without WebGL.
 const tau = Math.PI * 2;
@@ -21,28 +22,6 @@ function sculpture() {
     }
   geo.dispose();
   return { verts, normals, faces };
-}
-function positions(nodes) {
-  return nodes.map((n, i) => {
-    const a = i * 2.39996,
-      b = Math.acos(1 - (2 * (i + 0.5)) / nodes.length);
-    if (n.chain_id) {
-      const ix = nodes.filter((v) => v.chain_id === n.chain_id).indexOf(n);
-      const group = [
-        ...new Set(nodes.map((v) => v.chain_id).filter(Boolean)),
-      ].indexOf(n.chain_id);
-      return new Vector3(
-        ((ix % 5) - 2) * 0.87,
-        group * 0.98 - 0.54 + 0.34 * Math.sin(ix * 2 + group),
-        0.85 * Math.cos(ix * 1.4 + group),
-      );
-    }
-    return new Vector3(
-      2.25 * Math.sin(b) * Math.cos(a),
-      1.94 * Math.cos(b),
-      1.85 * Math.sin(b) * Math.sin(a),
-    );
-  });
 }
 export default function Scene({ graph, active, choose, onEdge }) {
   const ref = useRef(),
@@ -69,7 +48,10 @@ export default function Scene({ graph, active, choose, onEdge }) {
       t = 0,
       links = [],
       hover = 0,
-      aim = 0;
+      aim = 0,
+      fit;
+    // New accounts on the map: show them all
+    if (graph) v.zoom = 1;
     const resize = new ResizeObserver(() => {
       const d = Math.min(devicePixelRatio, 1.65);
       w = el.clientWidth;
@@ -77,6 +59,7 @@ export default function Scene({ graph, active, choose, onEdge }) {
       el.width = w * d;
       el.height = h * d;
       c.setTransform(d, 0, 0, d, 0, 0);
+      fit = graph && fitView(points, v.x, w, h);
     });
     resize.observe(el);
     const observer = new IntersectionObserver(([e]) => {
@@ -108,18 +91,20 @@ export default function Scene({ graph, active, choose, onEdge }) {
       hover += (aim - hover) * 0.08;
       const rot = new Matrix4().makeRotationFromEuler(
         new Euler(
-          v.x + 0.12 * Math.sin(t * 0.49),
+          v.x + SWAY * Math.sin(t * 0.49),
           v.y + (graph ? v.spin : Math.sin(v.spin) * 0.47) + hover,
           graph ? 0 : v.spin * 0.52 - 0.42,
         ),
       );
       c.clearRect(0, 0, w, h);
-      const scale = Math.min(w, h) * 0.177 * v.zoom;
+      const scale = (fit ? fit.scale : Math.min(w, h) * 0.177) * v.zoom;
+      // Keep the middle of the network in the middle of the map
+      const cy = fit ? fit.centre - fit.middle * scale : h / 2;
       points.forEach((p, i) => {
         const q = coords[i].copy(p).applyMatrix4(rot),
           f = (scale * 10) / (10 - q.z);
         q.x = w / 2 + q.x * f;
-        q.y = h / 2 + q.y * f;
+        q.y = cy + q.y * f;
         if (mesh) norms[i].copy(mesh.normals[i]).applyMatrix4(rot);
       });
       if (mesh) {

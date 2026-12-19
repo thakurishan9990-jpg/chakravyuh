@@ -252,7 +252,7 @@ function Network({ data, bank, id }) {
         (e) => ids.has(e.source) && ids.has(e.target),
       ),
     };
-  }, [data, bank, risk, verdict]);
+  }, [data.graph, bank, risk, verdict]);
   const n = graph.nodes.find((n) => n.id === selection) || graph.nodes[0];
   const link = graph.edges.includes(edge) ? edge : null;
   return (
