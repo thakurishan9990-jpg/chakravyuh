@@ -1,0 +1,96 @@
+.select3 {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  margin: 8px 0;
+  vertical-align: middle;
+  z-index: 2;
+}
+.select3:has(.selectPop) {
+  z-index: 50;
+}
+.selectTrigger {
+  width: 100%;
+  justify-content: space-between;
+  gap: 22px;
+  min-height: 43px;
+  padding: 11px 15px;
+  border: 1px solid #ffffff32;
+  border-radius: 12px;
+  background: linear-gradient(#292729, #19191b);
+  color: #f5f3eb;
+  box-shadow:
+    0 3px #080808,
+    inset 0 1px #ffffff0d;
+  font-size: 14px;
+}
+.selectTrigger svg {
+  width: 16px;
+  height: 16px;
+  color: #ff9b70;
+  transition: transform 0.25s;
+}
+.selectTrigger:hover,
+.selectTrigger[aria-expanded="true"] {
+  border-color: #ff804b;
+  box-shadow:
+    0 0 0 3px #ff713522,
+    0 3px #080808;
+}
+.selectTrigger .turned {
+  transform: rotate(180deg);
+}
+.selectPop {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 0;
+  min-width: 100%;
+  width: max-content;
+  max-width: min(85vw, 380px);
+  padding: 5px;
+  background: #1b1919;
+  border: 1px solid #70452f;
+  border-radius: 14px;
+  box-shadow:
+    0 14px 45px #000b,
+    0 0 20px #ff652017;
+  transform-origin: top left;
+}
+.selectList {
+  max-height: 260px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #9e4c29 #201a18;
+}
+.selectList button {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #e9e4df;
+  text-align: left;
+  white-space: nowrap;
+}
+.selectList button.pointed {
+  background: #39261d;
+  color: #ffad80;
+}
+.selectList button[aria-selected="true"] {
+  color: #ff935b;
+  background: #ff6c2519;
+}
+.selectList button svg {
+  color: #ff8952;
+}
+.desk .panel3,
+.desk .tile {
+  overflow: visible;
+}
+@media (prefers-reduced-motion: reduce) {
+  .selectTrigger svg {
+    transition: none;
+  }
+}
