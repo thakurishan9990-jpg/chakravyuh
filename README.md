@@ -15,14 +15,32 @@ chmod +x start.sh
 ./start.sh
 ```
 
-Opens at http://localhost:8501
+Opens at http://localhost:5173, with the API on http://localhost:8000
 
-Manual equivalent:
+Manual equivalent, in two terminals:
 
 ```bash
+# 1. API
 python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-PYTHONPATH=. streamlit run dashboard/app.py
+PYTHONPATH=. uvicorn mock_api.app:app --port 8000
+
+# 2. Dashboard
+cd dashboard
+cp .env.example .env
+npm ci
+npm run dev
+```
+
+With an empty database, load the mule dataset once:
+`curl -X POST "http://localhost:8000/simulate?mode=mule"`
+
+Checks (they use a temporary database):
+
+```bash
+CHAKRAVYUH_DB=$(mktemp) PYTHONPATH=. venv/bin/python tests/check_fin06.py
+PYTHONPATH=. venv/bin/python tests/check_api.py
+(cd dashboard && npm test)
 ```
 
 ## Detection signals
@@ -100,7 +118,7 @@ fake impossible-travel alerts.
 mock_api/    FastAPI gateway and SQLite storage
 generator/   Synthetic transactions with geo and category metadata
 detection/   Feature engineering and the scoring engine
-dashboard/   Single-page live monitoring console
+dashboard/   React + Vite console
 data/        SQLite database, created automatically
 ```
 
@@ -114,6 +132,9 @@ data/        SQLite database, created automatically
 | `POST /transaction` | Insert one transaction |
 | `GET /verify/{vpa}` | Simulated VPA reputation lookup |
 | `GET /cities`, `GET /categories` | Reference data |
+| `/api/summary`, `/api/alerts`, `/api/graph`, `/api/accounts/{id}` | Dashboard views (`mock_api/frontend_api.py`) |
+| `POST /api/investigate`, `POST /api/feedback` | Case reports and analyst decisions |
+| `/api/false-positives`, `/api/metrics`, `/api/feed` | Cleared hubs, detector metrics, live feed replay |
 
 ## Limitations - state these in the pitch
 

@@ -19,7 +19,7 @@ if [ ! -f "data/transactions.db" ]; then
 from fastapi.testclient import TestClient
 from mock_api.app import app
 c = TestClient(app)
-print(c.post('/simulate', params={'num_days':14,'normal_txns_per_day':800,'num_schemes':3}).json())
+print(c.post('/simulate', params={'num_days':14,'normal_txns_per_day':400,'mode':'mule'}).json())
 "
 fi
 
@@ -36,13 +36,17 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+API_PORT="${API_PORT:-8000}"
+WEB_PORT="${WEB_PORT:-5173}"
+export VITE_API_URL="${VITE_API_URL:-http://localhost:$API_PORT}"
+
 echo ""
-echo "Starting API on http://localhost:8000"
-PYTHONPATH=. uvicorn mock_api.app:app --host 0.0.0.0 --port 8000 &
+echo "Starting API on http://localhost:$API_PORT"
+PYTHONPATH=. uvicorn mock_api.app:app --host 0.0.0.0 --port "$API_PORT" &
 API_PID=$!
 
-echo "Starting dashboard on http://localhost:5173"
-(cd dashboard && npm run dev -- --port 5173) &
+echo "Starting dashboard on http://localhost:$WEB_PORT"
+(cd dashboard && npm run dev -- --port "$WEB_PORT" --strictPort) &
 WEB_PID=$!
 
 echo ""

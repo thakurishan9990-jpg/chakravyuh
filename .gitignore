@@ -4,3 +4,7 @@ __pycache__/
 .DS_Store
 data/*.db
 node_modules/
+dist/
+.vercel
+.env*
+!.env.example
