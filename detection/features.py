@@ -232,9 +232,302 @@ def calc_fan_in_out_ratio(G):
     return {n: G.in_degree(n) / (G.out_degree(n) + 1) for n in G.nodes}
 
 
+# ===========================================================================
+# FIN06 mule-network signals
+# ===========================================================================
+#
+# A mule account is a conduit: money lands and leaves within minutes to
+# hours, nothing stays, and the same money can be traced hop after hop -
+# often across banks - until it is withdrawn as cash. A merchant is the
+# opposite: money lands from many customers and mostly stays.
+#
+# Every function below is defined on balances and transaction ordering only,
+# never on account names, so it cannot "see" the ground truth.
+
+# Hours after an inflow over which retention is measured. Configurable per
+# call; this is the default used by the API.
+RETENTION_WINDOW_HOURS = 24
+# Share of an inflow that must have left before it counts as "passed through"
+DRAIN_FRACTION = 0.8
+# Cap (hours) recorded for inflows that never drain inside the dataset
+UNDRAINED_HOURS = 720.0
+# Chain tracing: an outflow continues a chain if it is funded by inflows
+# that landed within this many hours before it ...
+HOP_WINDOW_HOURS = 6
+# ... and is at least this large. Layering moves meaningful sums; without a
+# floor, ordinary small P2P payments form coincidental short chains.
+MIN_TRACE_AMOUNT = 2000.0
+
+LABEL_COLUMNS = ["is_scam", "is_mule"]
+META_COLUMNS = ["bank_id", "role", "account_group", "traced_chain_id"]
+
+
+def sink_accounts(df):
+    """Terminal accounts: the receiving side of cash withdrawals."""
+    if "type" not in df.columns:
+        return set()
+    return set(df.loc[df["type"] == "withdrawal", "receiver"].unique())
+
+
+def _weighted_median(values, weights):
+    order = np.argsort(values)
+    v, w = np.asarray(values)[order], np.asarray(weights)[order]
+    cw = np.cumsum(w)
+    if cw[-1] <= 0:
+        return float(np.median(v))
+    return float(v[np.searchsorted(cw, cw[-1] / 2.0)])
+
+
+def fan_features(df):
+    """fan_in / fan_out: distinct counterparties paying in / paid out to.
+
+    fan_spike_days: days on which an account received from >= 3 distinct
+    senders AND paid >= 2 distinct receivers AND sent on 70-110% of what it
+    received that day. High fan-in alone is a merchant; high fan-out alone
+    is a payroll run; both at once, with the money passing straight
+    through, is a collection-and-dispersal node.
+    """
+    d = df[df.sender != df.receiver]
+    fan_in = d.groupby("receiver").sender.nunique().to_dict()
+    fan_out = d.groupby("sender").receiver.nunique().to_dict()
+
+    date = d.timestamp.dt.date
+    ins = (d.assign(date=date).groupby(["receiver", "date"])
+           .agg(uin=("sender", "nunique"), amt_in=("amount", "sum")))
+    ins.index.names = ["acct", "date"]
+    outs = (d.assign(date=date).groupby(["sender", "date"])
+            .agg(uout=("receiver", "nunique"), amt_out=("amount", "sum")))
+    outs.index.names = ["acct", "date"]
+    j = ins.join(outs, how="inner")
+    ratio = j.amt_out / j.amt_in.replace(0, np.nan)
+    spike = (j.uin >= 3) & (j.uout >= 2) & ratio.between(0.7, 1.1)
+    spike_days = spike.groupby(level="acct").sum().to_dict()
+    return fan_in, fan_out, spike_days
+
+
+def balance_flow_features(df, window_hours=RETENTION_WINDOW_HOURS,
+                          drain_fraction=DRAIN_FRACTION):
+    """pass_through_velocity and balance_retention_ratio.
+
+    For every inflow of amount a at time t:
+      drain time  = first moment the account's outflows since t add up to
+                    drain_fraction * a  (money landed -> money left)
+      retained    = 1 - outflows within (t, t + window] / a, clipped to 0-1
+
+    Per account (amount-weighted, so a salary credit outweighs a Rs 200
+    refund):
+      pass_through_hours       weighted median drain time; UNDRAINED_HOURS
+                               for money that never left
+      balance_retention_ratio  weighted mean of `retained`. Low = mule-like,
+                               high = merchant-like
+      drained_inflows          how many inflows drained within the window -
+                               repetition separates a mule from a one-off
+                               payroll run
+    """
+    out = {}
+    w = np.timedelta64(int(window_hours * 3600), "s")
+    d = df[df.sender != df.receiver]
+    ins = {a: g.sort_values("timestamp") for a, g in d.groupby("receiver")}
+    outs = {a: g.sort_values("timestamp") for a, g in d.groupby("sender")}
+
+    for acct, inflow in ins.items():
+        ti = inflow.timestamp.values
+        ai = inflow.amount.values.astype(float)
+        outflow = outs.get(acct)
+        if outflow is None or len(outflow) == 0:
+            out[acct] = (UNDRAINED_HOURS, 1.0, 0)
+            continue
+        to = outflow.timestamp.values
+        co = np.cumsum(outflow.amount.values.astype(float))
+
+        base_idx = np.searchsorted(to, ti, side="right") - 1
+        base = np.where(base_idx >= 0, co[np.clip(base_idx, 0, None)], 0.0)
+
+        target = base + drain_fraction * ai
+        j = np.searchsorted(co, target, side="left")
+        drained = j < len(co)
+        delay_h = np.full(len(ti), UNDRAINED_HOURS)
+        delay_h[drained] = ((to[j[drained]] - ti[drained])
+                            / np.timedelta64(1, "h"))
+        delay_h = np.clip(delay_h, 0, UNDRAINED_HOURS)
+
+        win_idx = np.searchsorted(to, ti + w, side="right") - 1
+        out_w = np.where(win_idx >= 0, co[np.clip(win_idx, 0, None)], 0.0) - base
+        retained = np.clip(1 - out_w / np.where(ai > 0, ai, 1), 0, 1)
+
+        weights = np.where(ai > 0, ai, 0)
+        pth = _weighted_median(delay_h, weights) if len(ti) else UNDRAINED_HOURS
+        ret = float(np.average(retained, weights=weights)) if weights.sum() > 0 else 1.0
+        n_drained = int((delay_h <= window_hours).sum())
+        out[acct] = (float(pth), ret, n_drained)
+    return out
+
+
+def chain_features(df, hop_hours=HOP_WINDOW_HOURS,
+                   min_amount=MIN_TRACE_AMOUNT):
+    """chain_depth and cross_bank_flag by tracing money hop to hop.
+
+    A transfer b -> c at t2 CONTINUES a transfer x -> b at t1 when
+      t2 - hop_hours <= t1 < t2            (it arrived recently)
+      0.15 * S <= amount(b->c) <= 1.05 * S (S = all of b's inflows in that
+                                            window: the outflow is funded by
+                                            them, not by a prior balance)
+    and both are >= min_amount.
+
+    Linked transfers form a DAG (time only moves forward). Per account b:
+      chain_depth      longest traced path through b, in hops (transfers).
+                       victim -> m1 -> m2 -> m3 -> cash = 4 hops
+      chain_banks      distinct banks among intermediaries of b's deepest
+                       traced flow
+      cross_bank_flag  1 if that flow crosses a bank boundary
+      traced_chain_id  id of that traced flow (detected, not ground truth).
+                       "C..." = core flow through repeat relays, "T..." =
+                       raw single-flow trace
+      chain_flows      how many separate traced flows b relayed. A fraud
+                       victim who pays a mule straight after payday sits in
+                       ONE flow; a mule relays run after run.
+    """
+    cols = ["sender", "receiver", "amount", "timestamp"]
+    bank_col = "sender_bank" in df.columns
+    t = df[df.amount >= min_amount].sort_values("timestamp").reset_index(drop=True)
+    empty = {}
+    if len(t) == 0:
+        return empty
+
+    hop = np.timedelta64(int(hop_hours * 3600), "s")
+    times = t.timestamp.values
+    amounts = t.amount.values.astype(float)
+    senders = t.sender.values
+    receivers = t.receiver.values
+
+    in_idx = {}
+    for i, r in enumerate(receivers):
+        in_idx.setdefault(r, []).append(i)
+
+    succ = {}          # inflow txn -> [outflow txns]
+    middle = []        # (inflow txn, outflow txn, account)
+    for k in range(len(t)):
+        b = senders[k]
+        cand = in_idx.get(b)
+        if not cand:
+            continue
+        cand = [i for i in cand if times[k] - hop <= times[i] < times[k]]
+        if not cand:
+            continue
+        S = amounts[cand].sum()
+        if not (0.15 * S <= amounts[k] <= 1.05 * S):
+            continue
+        for i in cand:
+            succ.setdefault(i, []).append(k)
+            middle.append((i, k, b))
+
+    if not middle:
+        return empty
+
+    sinks = sink_accounts(df)
+    acct_bank = {}
+    if bank_col:
+        for a, bk in zip(t.sender.values, t.sender_bank.values):
+            if bk is not None and bk == bk:
+                acct_bank.setdefault(a, bk)
+        for a, bk in zip(t.receiver.values, t.receiver_bank.values):
+            if bk is not None and bk == bk and a not in sinks:
+                acct_bank.setdefault(a, bk)
+
+    n = len(t)
+    # Pass 1: every link. Gives each account's number of separate flows.
+    full = _trace_links(n, middle, acct_bank)
+    flows_of = full["flows_of"]
+
+    # Pass 2: only links relayed by REPEAT relays (2+ flows). A victim who
+    # paid a mule straight after payday is linked to their salary, and the
+    # salary to the payroll account - true tracing, but it pads the chain's
+    # depth and bank count with accounts that are not part of the network.
+    repeat = {b for b, f in flows_of.items() if len(f) >= 2}
+    core = _trace_links(n, [m for m in middle if m[2] in repeat], acct_bank)
+
+    out = {}
+    for b in flows_of:
+        src = core if b in core["best"] else full
+        depth, nb, flow = src["best"][b]
+        tag = ("C" if src is core else "T") + str(flow)
+        out[b] = (depth, nb, int(nb > 1), tag, len(flows_of[b]))
+    return out
+
+
+def _trace_links(n, middle, acct_bank):
+    """Longest paths and flow membership over a set of (in, out, acct) links."""
+    succ, pred = {}, {}
+    for i, k, _ in middle:
+        succ.setdefault(i, []).append(k)
+        pred.setdefault(k, []).append(i)
+
+    fwd = np.ones(n, dtype=int)      # longest path starting at txn (in txns)
+    for i in range(n - 1, -1, -1):
+        for k in succ.get(i, ()):
+            fwd[i] = max(fwd[i], 1 + fwd[k])
+    back = np.ones(n, dtype=int)     # longest path ending at txn
+    for k in range(n):
+        for i in pred.get(k, ()):
+            back[k] = max(back[k], 1 + back[i])
+
+    # Weakly connected traced flows (union-find over linked txns)
+    parent = list(range(n))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i, k, _ in middle:
+        ri, rk = find(i), find(k)
+        if ri != rk:
+            parent[rk] = ri
+
+    flow_middles, flows_of = {}, {}
+    for i, k, b in middle:
+        f = find(i)
+        flow_middles.setdefault(f, set()).add(b)
+        flows_of.setdefault(b, set()).add(f)
+    flow_banks = {f: {acct_bank.get(a) for a in m if acct_bank.get(a)}
+                  for f, m in flow_middles.items()}
+
+    best = {}
+    for i, k, b in middle:
+        depth = int(back[i] + fwd[k])
+        f = find(i)
+        if b not in best or depth > best[b][0]:
+            best[b] = (depth, len(flow_banks.get(f, ())), f)
+    return {"best": best, "flows_of": flows_of}
+
+
+def account_labels(df):
+    """bank_id plus ground-truth role/group per account, if present."""
+    bank, role, group = {}, {}, {}
+    for side in ("sender", "receiver"):
+        if f"{side}_bank" in df.columns:
+            for a, v in zip(df[side].values, df[f"{side}_bank"].values):
+                if v is not None and v == v:
+                    bank.setdefault(a, v)
+        if f"{side}_role" in df.columns:
+            for a, v in zip(df[side].values, df[f"{side}_role"].values):
+                if v is not None and v == v:
+                    role.setdefault(a, v)
+        if f"{side}_group" in df.columns:
+            for a, v in zip(df[side].values, df[f"{side}_group"].values):
+                if v is not None and v == v:
+                    group.setdefault(a, v)
+    return bank, role, group
+
+
 def build_feature_matrix(df, G):
-    """One row per account, with every fraud signal as a numeric column."""
-    all_accts = sorted(set(df.sender.unique()) | set(df.receiver.unique()))
+    """One row per account, with every fraud signal as a numeric column.
+
+    Cash-withdrawal sinks are not accounts and are excluded.
+    """
+    sinks = sink_accounts(df)
+    all_accts = sorted((set(df.sender.unique()) | set(df.receiver.unique())) - sinks)
 
     ratio_feats = payout_ratio_features(df)
     geo = geo_velocity_features(df)
@@ -270,6 +563,27 @@ def build_feature_matrix(df, G):
         "same_day_turnover": [float(vel.get(a, (999.0, 0.0, 0.0))[2]) for a in all_accts],
     }).set_index("acct")
 
+    # --- FIN06 mule signals ------------------------------------------------
+    fan_in, fan_out, spike_days = fan_features(df)
+    flow = balance_flow_features(df)
+    chains = chain_features(df)
+    fdf["fan_in"] = [float(fan_in.get(a, 0)) for a in all_accts]
+    fdf["fan_out"] = [float(fan_out.get(a, 0)) for a in all_accts]
+    fdf["fan_spike_days"] = [float(spike_days.get(a, 0)) for a in all_accts]
+    fdf["pass_through_hours"] = [flow.get(a, (UNDRAINED_HOURS, 1.0, 0))[0] for a in all_accts]
+    fdf["balance_retention_ratio"] = [flow.get(a, (UNDRAINED_HOURS, 1.0, 0))[1] for a in all_accts]
+    fdf["drained_inflows"] = [float(flow.get(a, (UNDRAINED_HOURS, 1.0, 0))[2]) for a in all_accts]
+    fdf["chain_depth"] = [float(chains.get(a, (0, 0, 0, None))[0]) for a in all_accts]
+    fdf["chain_banks"] = [float(chains.get(a, (0, 0, 0, None))[1]) for a in all_accts]
+    fdf["cross_bank_flag"] = [float(chains.get(a, (0, 0, 0, None))[2]) for a in all_accts]
+    fdf["traced_chain_id"] = [chains.get(a, (0, 0, 0, None))[3] for a in all_accts]
+    fdf["chain_flows"] = [float(chains.get(a, (0, 0, 0, None, 0))[4]) for a in all_accts]
+
+    bank, role, group = account_labels(df)
+    fdf["bank_id"] = [bank.get(a) for a in all_accts]
+    fdf["role"] = [role.get(a, "unknown") for a in all_accts]
+    fdf["account_group"] = [group.get(a) for a in all_accts]
+
     # Ground truth: only the SCHEME OPERATOR is fraudulent, not its victims.
     # In a scheme transaction the operator receives the deposit and sends the
     # payout; everyone else on those rows is a victim.
@@ -292,6 +606,13 @@ def build_feature_matrix(df, G):
         operators |= set(scheme_rows[scheme_rows.type == "deposit"].receiver.unique())
         operators |= set(scheme_rows[scheme_rows.type == "payout"].sender.unique())
 
-    fdf["is_scam"] = [1 if a in operators else 0 for a in all_accts]
+    # Mule ground truth comes from the per-account role stamped by the
+    # generator. is_scam is the union of both fraud types so the existing
+    # /metrics endpoint keeps working whichever dataset is loaded.
+    fdf["is_mule"] = [1 if role.get(a) == "mule" else 0 for a in all_accts]
+    ponzi_ops = {a for a, r in role.items() if r == "ponzi_operator"}
+    fdf["is_scam"] = [1 if (a in operators or a in ponzi_ops
+                            or role.get(a) == "mule") else 0
+                      for a in all_accts]
 
     return fdf

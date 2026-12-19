@@ -3,6 +3,10 @@ import numpy as np
 from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import StandardScaler
 
+# Ground-truth columns: must never be fed to the model. Mirrors
+# detection.features.LABEL_COLUMNS (kept local to avoid import-path coupling).
+LABEL_COLUMNS = ["is_scam", "is_mule"]
+
 
 # Each rule: (column, comparison, threshold, weight, human-readable reason)
 RULES = [
@@ -23,14 +27,85 @@ RANGE_RULES = [
      "Pass-through account: nearly everything received is sent straight back out"),
 ]
 
+# FIN06 mule-network rules. Thresholds sit in the gap between planted mules
+# and legitimate hubs on the synthetic data (mules: pass-through <= ~3h,
+# retention <= ~0.25; merchants: pass-through >= ~29h, retention >= ~0.55).
+MULE_RULES = [
+    ("pass_through_hours",      "<",  6,   0.30, "Money leaves within hours of landing (median pass-through under 6h)"),
+    ("balance_retention_ratio", "<",  0.3, 0.20, "Little of each inflow is still in the account 24h later"),
+    ("fan_spike_days",          ">=", 1,   0.10, "Many senders in and several receivers out on the same day, with the money passing straight through"),
+    ("chain_depth",             ">=", 3,   0.25, "Relays money inside a traced chain of 3+ hops, repeatedly"),
+    ("cross_bank_flag",         ">=", 1,   0.15, "Traced chain moves money across bank boundaries"),
+]
+RULES = RULES + MULE_RULES
 
-def apply_rules(fdf):
-    """Rule layer. Returns per-account score plus the list of triggered reasons."""
+# Extra conditions a rule needs before it counts, in every profile.
+RULE_GUARDS = {
+    # One drained inflow is a payroll run or a one-off; mules repeat.
+    "pass_through_hours":      lambda f: f["drained_inflows"] >= 2,
+    "balance_retention_ratio": lambda f: f["drained_inflows"] >= 2,
+    # A fraud victim paying a mule straight after payday is traced into ONE
+    # chain; a mule relays several. Require repetition.
+    "chain_depth":             lambda f: f["chain_flows"] >= 2,
+    "cross_bank_flag":         lambda f: (f["chain_depth"] >= 3) & (f["chain_flows"] >= 2),
+}
+
+# Rule families. Ponzi-specific payout signals are kept and still reported,
+# but under the mule profile they carry token weight and do not count toward
+# the "3 independent signals" a YES verdict needs.
+PONZI_RULES = {"ratio_consistency", "payout_ratio_match_count", "payout_timing_std"}
+MULE_RULE_COLS = {r[0] for r in MULE_RULES}
+
+# Rapid recruitment of new counterparties is a Ponzi growth signal; for
+# mules it mostly fires on legitimate payroll runs.
+PONZI_CONTEXT = PONZI_RULES | {"new_counterparties_per_day"}
+
+_repeat = lambda f: f["drained_inflows"] >= 2  # noqa: E731
+
+PROFILES = {
+    # FIN06 default: mule network detection
+    "mule": {
+        "weight_override": {**{c: 0.05 for c in PONZI_CONTEXT},
+                            # V1 hold time = gap since the most recent
+                            # inflow; meaningless for a busy merchant.
+                            # Superseded by amount-aware pass_through_hours.
+                            "median_hold_hours": 0.0},
+        "non_voting": PONZI_CONTEXT,
+        # V1 velocity rules count only for REPEATED pass-through, so a
+        # one-off payroll run does not look like a mule.
+        "guards": {"same_day_turnover": _repeat, "passthrough_ratio": _repeat},
+        # Rules/ML disagreement alone does not make a MAYBE: the anomaly
+        # model rightly finds a 200-customer merchant unusual.
+        "disagreement_needs_rules": True,
+    },
+    # Original V1 behaviour: mule rules switched off entirely
+    "ponzi": {
+        "weight_override": {c: 0.0 for c in MULE_RULE_COLS},
+        "non_voting": set(),
+        "guards": {},
+        "disagreement_needs_rules": False,
+    },
+}
+DEFAULT_PROFILE = "mule"
+
+
+def effective_rules(profile=DEFAULT_PROFILE):
+    """RULES with the profile's weights applied: (col, op, thresh, weight, reason)."""
+    over = PROFILES[profile]["weight_override"]
+    return [(c, op, t, over.get(c, w), r) for c, op, t, w, r in RULES]
+
+
+def apply_rules(fdf, profile=DEFAULT_PROFILE):
+    """Rule layer. Returns per-account score, the triggered reasons, and how
+    many of those reasons count toward the verdict ("voting" reasons)."""
     scores = pd.Series(0.0, index=fdf.index)
     reasons = {a: [] for a in fdf.index}
+    voting = pd.Series(0, index=fdf.index)
+    non_voting = PROFILES[profile]["non_voting"]
+    guards = {**RULE_GUARDS, **PROFILES[profile]["guards"]}
 
-    for col, op, thresh, weight, reason in RULES:
-        if col not in fdf.columns:
+    for col, op, thresh, weight, reason in effective_rules(profile):
+        if col not in fdf.columns or weight <= 0:
             continue
         if op == ">=":
             hit = fdf[col] >= thresh
@@ -48,7 +123,16 @@ def apply_rules(fdf):
         if col == "median_hold_hours" and "passthrough_ratio" in fdf.columns:
             hit = hit & (fdf["passthrough_ratio"] > 0)
 
+        guard = guards.get(col)
+        if guard is not None:
+            try:
+                hit = hit & guard(fdf)
+            except KeyError:
+                hit = hit & False
+
         scores += hit.astype(float) * weight
+        if col not in non_voting:
+            voting += hit.astype(int)
         for acct in fdf.index[hit]:
             reasons[acct].append(reason)
 
@@ -56,16 +140,24 @@ def apply_rules(fdf):
         if col not in fdf.columns:
             continue
         hit = (fdf[col] >= lo) & (fdf[col] <= hi)
+        guard = guards.get(col)
+        if guard is not None:
+            try:
+                hit = hit & guard(fdf)
+            except KeyError:
+                hit = hit & False
         scores += hit.astype(float) * weight
+        voting += hit.astype(int)
         for acct in fdf.index[hit]:
             reasons[acct].append(reason)
 
-    return scores.clip(0, 1), reasons
+    return scores.clip(0, 1), reasons, voting
 
 
 def apply_ml(fdf, contamination=0.15, random_state=42):
     """Isolation Forest anomaly layer. Returns a 0-1 score per account."""
-    X = fdf.drop(columns=["is_scam"], errors="ignore")
+    # Numeric signal columns only: never labels, never metadata
+    X = fdf.drop(columns=LABEL_COLUMNS, errors="ignore").select_dtypes(include=[np.number])
     X = X.replace([np.inf, -np.inf], 0).fillna(0)
 
     X_scaled = StandardScaler().fit_transform(X)
@@ -88,7 +180,7 @@ def tier_for(score):
     return "Safe"
 
 
-def verdict_for(risk, rule_score, ml_score, n_reasons):
+def verdict_for(risk, rule_score, ml_score, n_reasons, disagreement_needs_rules=False):
     """One-word answer: YES, MAYBE, or NO.
 
     A binary call is dishonest when the evidence is genuinely split, so the
@@ -111,6 +203,12 @@ def verdict_for(risk, rule_score, ml_score, n_reasons):
 
     # Layers strongly contradicting each other is itself a reason for a human
     # to look, even when the blended score lands low.
+    # Mule profile: every alert must trace to at least one voting rule. The
+    # anomaly-only score stays visible in risk_score for watchlists, but on
+    # its own it neither escalates nor makes a MAYBE.
+    if disagreement_needs_rules and n_reasons == 0:
+        return "NO"
+
     if disagreement > 0.45:
         return "MAYBE"
 
@@ -141,9 +239,13 @@ def confidence_for(risk, rule_score, ml_score, n_reasons):
     return round(0.5 * boundary_conf + 0.25 * agreement + 0.25 * corroboration, 3)
 
 
-def score_accounts(fdf, rule_weight=0.6, ml_weight=0.4):
-    """Full detection pipeline: rules + ML -> combined risk score and tier."""
-    rule_scores, reasons = apply_rules(fdf)
+def score_accounts(fdf, rule_weight=0.6, ml_weight=0.4, profile=DEFAULT_PROFILE):
+    """Full detection pipeline: rules + ML -> combined risk score and tier.
+
+    profile="mule" (default) scores for mule networks; profile="ponzi"
+    reproduces the original V1 rule weights.
+    """
+    rule_scores, reasons, voting = apply_rules(fdf, profile=profile)
     ml_scores = apply_ml(fdf)
 
     out = fdf.copy()
@@ -164,10 +266,13 @@ def score_accounts(fdf, rule_weight=0.6, ml_weight=0.4):
     out["risk_score"] = blended
     out["risk_tier"] = out["risk_score"].apply(tier_for)
     out["n_reasons"] = [len(reasons[a]) for a in out.index]
+    # Reasons that count toward a YES (excludes the profile's non-voting family)
+    out["n_voting_reasons"] = voting.reindex(out.index).astype(int)
 
     out["verdict"] = [
         verdict_for(out.at[a, "risk_score"], rule_scores[a], ml_scores[a],
-                    out.at[a, "n_reasons"])
+                    out.at[a, "n_voting_reasons"],
+                    PROFILES[profile]["disagreement_needs_rules"])
         for a in out.index
     ]
     out["confidence"] = [

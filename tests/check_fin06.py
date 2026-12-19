@@ -90,8 +90,76 @@ def step1_dataset():
     return txns
 
 
+def _scored(seed=42, mode="mule", profile="mule"):
+    import pandas as pd
+    from detection.features import build_txn_graph, build_feature_matrix
+    from detection.detector import score_accounts
+    df = pd.DataFrame(generate_dataset(mode=mode, seed=seed))
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    return df, score_accounts(build_feature_matrix(df, build_txn_graph(df)),
+                              profile=profile)
+
+
+def step2_signals():
+    print("Step 2 - mule signals")
+    from detection.detector import PROFILES, MULE_RULE_COLS, effective_rules
+    df, s = _scored()
+    for c in ("fan_in", "fan_out", "fan_spike_days", "pass_through_hours",
+              "balance_retention_ratio", "chain_depth", "cross_bank_flag",
+              "chain_flows", "bank_id"):
+        check(f"feature column {c} present", c in s.columns)
+    check("cash sink is not scored as an account",
+          CASH_SINK not in s.index)
+
+    mules = s[s.role == "mule"]
+    merch = s[(s.role == "legit_hub")
+              & s.account_group.fillna("").str.startswith("HUB-MER")]
+    check("mules pass money through faster than merchants",
+          mules.pass_through_hours.median() < 6 < merch.pass_through_hours.min(),
+          f"mule median {mules.pass_through_hours.median():.1f}h, "
+          f"merchant min {merch.pass_through_hours.min():.1f}h")
+    check("mules retain less than merchants",
+          mules.balance_retention_ratio.max() < merch.balance_retention_ratio.min(),
+          f"mule max {mules.balance_retention_ratio.max():.2f}, "
+          f"merchant min {merch.balance_retention_ratio.min():.2f}")
+    check("merchants have high fan-in and low fan-out",
+          (merch.fan_in >= 50).all() and (merch.fan_out <= 4).all())
+    cross_truth = {}
+    for c, g in mules.groupby("account_group"):
+        cross_truth[c] = g.bank_id.nunique() > 1
+    flagged_cross = mules.groupby("account_group").cross_bank_flag.max()
+    check("cross_bank_flag matches ground truth per chain",
+          all(bool(flagged_cross[c]) == v for c, v in cross_truth.items()),
+          f"{sum(cross_truth.values())}/{len(cross_truth)} chains cross banks")
+    check("traced chain depth >= 3 for every mule",
+          (mules.chain_depth >= 3).all(), f"min {mules.chain_depth.min():.0f}")
+
+    for seed in (42, 7):  # 7 is a holdout seed, never used for tuning
+        _, s = _scored(seed=seed)
+        hubs = s[s.role == "legit_hub"]
+        m = s[s.role == "mule"]
+        check(f"seed {seed}: every legit hub scores NO",
+              (hubs.verdict == "NO").all(),
+              f"{(hubs.verdict != 'NO').sum()} hubs flagged")
+        check(f"seed {seed}: >= 90% of mules are YES, none NO",
+              (m.verdict == "YES").mean() >= 0.9 and (m.verdict != "NO").all(),
+              f"YES {(m.verdict == 'YES').sum()}/{len(m)}")
+        check(f"seed {seed}: no non-mule gets YES",
+              ((s.verdict == "YES") & (s.is_mule == 0)).sum() == 0)
+
+    ponzi_w = {c: w for c, _, _, w, _ in effective_rules("ponzi")}
+    check("ponzi profile switches every mule rule off",
+          all(ponzi_w[c] == 0 for c in MULE_RULE_COLS))
+    mule_w = {c: w for c, _, _, w, _ in effective_rules("mule")}
+    check("mule profile de-prioritises payout-ratio rule",
+          mule_w["ratio_consistency"] <= 0.05
+          and "ratio_consistency" in PROFILES["mule"]["non_voting"])
+
+
 if __name__ == "__main__":
-    steps = sys.argv[1:] or ["1"]
+    steps = sys.argv[1:] or ["1", "2"]
     if "1" in steps:
         step1_dataset()
+    if "2" in steps:
+        step2_signals()
     print(f"\nALL {len(RESULTS)} CHECKS PASSED")

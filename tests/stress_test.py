@@ -168,7 +168,7 @@ def run_config(cfg):
 
     G = build_txn_graph(df)
     fdf = build_feature_matrix(df, G)
-    scored = score_accounts(fdf)
+    scored = score_accounts(fdf, profile="ponzi")  # V1 Ponzi regression
 
     operators = [s.scheme_account for s in schemes]
     present = [o for o in operators if o in scored.index]

@@ -165,6 +165,12 @@ class UserPool:
         """
         home = self.home_city.get(vpa, random.choice(CITY_NAMES))
 
+        # Businesses and treasuries do not travel, and their location is a
+        # fixed premises, not a phone moving around a city
+        if self.role.get(vpa) in (ROLE_LEGIT_HUB, ROLE_CORPORATE):
+            lat, lon = CITIES[home]
+            return home, lat, lon
+
         trip = self.active_trip.get(vpa)
         if trip is not None:
             trip_city, start_day, length = trip
@@ -534,7 +540,7 @@ class MuleChain:
         self.layers = []
         bank = random.choice(BANKS)
         for i in range(depth):
-            width = 1 if i in (0, depth - 1) else random.choices([1, 2], [0.6, 0.4])[0]
+            width = 1 if i in (0, depth - 1) else random.choices([1, 2, 3], [0.35, 0.45, 0.2])[0]
             layer = []
             for _ in range(width):
                 if cross_bank and i > 0 and random.random() < 0.7:
@@ -587,11 +593,9 @@ class MuleChain:
                 if amt <= 0:
                     continue
                 fwd = amt * (1 - random.uniform(0.01, 0.04))   # mule keeps a cut
-                if len(nxt) == 1:
-                    shares = [1.0]
-                else:
-                    w = random.uniform(0.3, 0.7)
-                    shares = [w, 1 - w]
+                # Split across every account in the next layer
+                raw = [random.uniform(0.5, 1.5) for _ in nxt]
+                shares = [r / sum(raw) for r in raw]
                 for tgt, sh in zip(nxt, shares):
                     ts = ready[acct] + timedelta(minutes=random.uniform(5, 180))
                     a = round(fwd * sh, 2)
