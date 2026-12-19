@@ -7,14 +7,20 @@ import sys
 import os
 
 sys.path.append(os.path.dirname(__file__))
-sys.path.append(os.path.join(os.path.dirname(__file__), "..", "generator"))
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _ROOT not in sys.path:
+    sys.path.append(_ROOT)
 from db import (init_db, insert_transaction, insert_many,
                 fetch_all_transactions, clear_transactions)
-from generator import generate_dataset, ground_truth_summary, CITIES, CATEGORY_RISK
-import scoring
+# Import the module explicitly: a bare "from generator import" resolves to
+# either generator/generator.py or the generator/ folder depending on which
+# was imported first in the process.
+from generator.generator import (generate_dataset, ground_truth_summary,  # noqa: E402
+                                 CITIES, CATEGORY_RISK)
+import scoring  # noqa: E402
 
-sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 from detection.investigator import investigate, triage_queue  # noqa: E402
+from detection.detector import SCORING_BANDS  # noqa: E402
 
 app = FastAPI(title="Mock UPI Gateway")
 
@@ -240,30 +246,63 @@ ACCOUNT_FIELDS = [
     "high_risk_txn_share", "median_hold_hours", "passthrough_ratio",
     "same_day_turnover", "new_counterparties_per_day", "fan_in_out_ratio",
     "is_scam",
+    # FIN06 additions (purely additive - every field above is unchanged)
+    "risk_score_100", "rule_score_100", "ml_score_100", "n_voting_reasons",
+    "bank_id", "fan_in", "fan_out", "fan_spike_days", "pass_through_hours",
+    "balance_retention_ratio", "drained_inflows", "chain_depth",
+    "chain_banks", "cross_bank_flag", "chain_flows", "traced_chain_id",
+    "role", "account_group", "is_mule",
 ]
+STRING_FIELDS = {"verdict", "risk_tier", "bank_id", "traced_chain_id",
+                 "role", "account_group"}
+# Ground-truth fields: included so the demo can show labels next to
+# verdicts, never used by the detector itself.
+GROUND_TRUTH_FIELDS = {"is_scam", "is_mule", "role", "account_group"}
+
+
+def _account_entry(acct, row, columns):
+    entry = {"account": acct}
+    for f in ACCOUNT_FIELDS:
+        if f in columns:
+            v = row[f]
+            if f in STRING_FIELDS:
+                entry[f] = None if (v is None or v != v) else v
+            else:
+                entry[f] = _clean_num(v)
+    entry["reasons"] = list(row["reasons"]) if "reasons" in columns else []
+    entry["reason_codes"] = list(row["reason_codes"]) if "reason_codes" in columns else []
+    entry["reason_details"] = list(row["reason_details"]) if "reason_details" in columns else []
+    return entry
 
 
 @app.get("/accounts")
 def list_accounts():
     """Every account, fully scored: rule + ML blended risk, verdict,
-    confidence, and the human-readable reasons behind the score. The
-    frontend computes its own risk tier from risk_score against a
-    user-adjustable threshold, matching the original dashboard's live
-    threshold slider."""
+    confidence, numeric 0-100 score, machine-readable reason codes and the
+    human-readable reasons behind the score. The frontend computes its own
+    risk tier from risk_score against a user-adjustable threshold, matching
+    the original dashboard's live threshold slider."""
     df, scored = scoring.get_scored()
     if scored is None:
-        return {"accounts": []}
+        return {"accounts": [], "scoring": SCORING_BANDS}
 
-    out = []
-    for acct, row in scored.iterrows():
-        entry = {"account": acct}
-        for f in ACCOUNT_FIELDS:
-            if f in scored.columns:
-                v = row[f]
-                entry[f] = _clean_num(v) if f not in ("verdict", "risk_tier") else v
-        entry["reasons"] = list(row["reasons"]) if "reasons" in scored.columns else []
-        out.append(entry)
-    return {"accounts": out}
+    cols = set(scored.columns)
+    out = [_account_entry(acct, row, cols) for acct, row in scored.iterrows()]
+    return {"accounts": out, "scoring": SCORING_BANDS,
+            "profile": scoring.PROFILE,
+            "ground_truth_fields": sorted(GROUND_TRUTH_FIELDS)}
+
+
+@app.get("/v1/accounts/{vpa}")
+def get_account(vpa: str):
+    """One account: score, verdict, reason codes with the value and threshold
+    behind each, and every signal."""
+    df, scored = scoring.get_scored()
+    if scored is None or vpa not in scored.index:
+        raise HTTPException(status_code=404, detail=f"{vpa} not found among scored accounts.")
+    entry = _account_entry(vpa, scored.loc[vpa], set(scored.columns))
+    entry["scoring"] = SCORING_BANDS
+    return entry
 
 
 @app.get("/metrics")

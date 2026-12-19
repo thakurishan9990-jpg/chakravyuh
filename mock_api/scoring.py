@@ -22,6 +22,10 @@ from db import fetch_all_transactions  # noqa: E402
 
 _cache = {"nonce": None, "df": None, "scored": None}
 
+# Detection profile used by the API. "mule" (FIN06) by default; set
+# CHAKRAVYUH_PROFILE=ponzi to serve the original V1 scoring.
+PROFILE = os.environ.get("CHAKRAVYUH_PROFILE", "mule")
+
 
 def _load_df():
     rows = fetch_all_transactions()
@@ -59,7 +63,7 @@ def get_scored():
 
     G = build_txn_graph(df)
     fdf = build_feature_matrix(df, G)
-    scored = _score_accounts(fdf)
+    scored = _score_accounts(fdf, profile=PROFILE)
 
     _cache["nonce"] = nonce
     _cache["df"] = df

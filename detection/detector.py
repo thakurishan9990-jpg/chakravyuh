@@ -50,6 +50,36 @@ RULE_GUARDS = {
     "cross_bank_flag":         lambda f: (f["chain_depth"] >= 3) & (f["chain_flows"] >= 2),
 }
 
+# Machine-readable reason codes. Stable identifiers for the frontend / case
+# management; the human-readable text in RULES may change, these must not.
+REASON_CODES = {
+    "ratio_consistency":          "PAYOUT_RATIO_CONSISTENCY",
+    "payout_ratio_match_count":   "FIXED_PAYOUT_VOLUME",
+    "payout_timing_std":          "BOT_LIKE_PAYOUT_TIMING",
+    "new_counterparties_per_day": "RAPID_NEW_COUNTERPARTIES",
+    "impossible_trips":           "IMPOSSIBLE_TRAVEL",
+    "distinct_cities":            "MANY_CITIES",
+    "high_risk_txn_share":        "HIGH_RISK_CATEGORY",
+    "median_hold_hours":          "SHORT_HOLD_TIME",
+    "same_day_turnover":          "SAME_DAY_TURNOVER",
+    "passthrough_ratio":          "PASSTHROUGH_RATIO",
+    "pass_through_hours":         "RAPID_PASSTHROUGH",
+    "balance_retention_ratio":    "LOW_BALANCE_RETENTION",
+    "fan_spike_days":             "FAN_IN_FAN_OUT_SPIKE",
+    "chain_depth":                "CHAIN_DEPTH_{n}",
+    "cross_bank_flag":            "CROSS_BANK_CHAIN_DEPTH_{n}",
+}
+
+
+def reason_code(col, row=None):
+    """Code for a fired rule; chain codes carry the traced depth."""
+    code = REASON_CODES.get(col, col.upper())
+    if "{n}" in code:
+        n = int(row["chain_depth"]) if row is not None and "chain_depth" in row else 0
+        code = code.format(n=n)
+    return code
+
+
 # Rule families. Ponzi-specific payout signals are kept and still reported,
 # but under the mule profile they carry token weight and do not count toward
 # the "3 independent signals" a YES verdict needs.
@@ -100,7 +130,24 @@ def apply_rules(fdf, profile=DEFAULT_PROFILE):
     many of those reasons count toward the verdict ("voting" reasons)."""
     scores = pd.Series(0.0, index=fdf.index)
     reasons = {a: [] for a in fdf.index}
+    details = {a: [] for a in fdf.index}
     voting = pd.Series(0, index=fdf.index)
+
+    def record(col, hit, weight, reason, threshold, votes):
+        for acct in fdf.index[hit]:
+            reasons[acct].append(reason)
+            row = fdf.loc[acct]
+            v = row[col]
+            details[acct].append({
+                "code": reason_code(col, row),
+                "signal": col,
+                "value": round(float(v), 4) if pd.notna(v) else None,
+                "threshold": threshold,
+                "weight": weight,
+                "points": round(weight * 100, 1),
+                "counts_toward_verdict": bool(votes),
+                "description": reason,
+            })
     non_voting = PROFILES[profile]["non_voting"]
     guards = {**RULE_GUARDS, **PROFILES[profile]["guards"]}
 
@@ -133,8 +180,7 @@ def apply_rules(fdf, profile=DEFAULT_PROFILE):
         scores += hit.astype(float) * weight
         if col not in non_voting:
             voting += hit.astype(int)
-        for acct in fdf.index[hit]:
-            reasons[acct].append(reason)
+        record(col, hit, weight, reason, f"{op} {thresh}", col not in non_voting)
 
     for col, lo, hi, weight, reason in RANGE_RULES:
         if col not in fdf.columns:
@@ -148,10 +194,9 @@ def apply_rules(fdf, profile=DEFAULT_PROFILE):
                 hit = hit & False
         scores += hit.astype(float) * weight
         voting += hit.astype(int)
-        for acct in fdf.index[hit]:
-            reasons[acct].append(reason)
+        record(col, hit, weight, reason, f"between {lo} and {hi}", True)
 
-    return scores.clip(0, 1), reasons, voting
+    return scores.clip(0, 1), reasons, voting, details
 
 
 def apply_ml(fdf, contamination=0.15, random_state=42):
@@ -170,6 +215,22 @@ def apply_ml(fdf, contamination=0.15, random_state=42):
     normalised = 1 - ((raw - lo) / (hi - lo)) if hi > lo else np.zeros_like(raw)
 
     return pd.Series(normalised, index=fdf.index)
+
+
+# Human/frontend-facing description of how the score maps to a verdict.
+SCORING_BANDS = {
+    "scale": "0-100 (risk_score * 100)",
+    "composition": "60% weighted rule score + 40% Isolation Forest anomaly score; "
+                   "accounts with no rule evidence are capped at 39",
+    "verdict": {
+        "YES": "score >= 70 AND at least 3 voting rules fired",
+        "MAYBE": "score 30-69, or >= 70 with fewer than 3 voting rules, or rules "
+                 "and anomaly model disagree by > 45 points (mule profile: only "
+                 "when at least one voting rule fired)",
+        "NO": "score < 30, or (mule profile) no voting rule fired",
+    },
+    "tiers": {"High risk": ">= 70", "Review": "40-69", "Safe": "< 40"},
+}
 
 
 def tier_for(score):
@@ -245,7 +306,7 @@ def score_accounts(fdf, rule_weight=0.6, ml_weight=0.4, profile=DEFAULT_PROFILE)
     profile="mule" (default) scores for mule networks; profile="ponzi"
     reproduces the original V1 rule weights.
     """
-    rule_scores, reasons, voting = apply_rules(fdf, profile=profile)
+    rule_scores, reasons, voting, details = apply_rules(fdf, profile=profile)
     ml_scores = apply_ml(fdf)
 
     out = fdf.copy()
@@ -281,6 +342,16 @@ def score_accounts(fdf, rule_weight=0.6, ml_weight=0.4, profile=DEFAULT_PROFILE)
         for a in out.index
     ]
     out["reasons"] = [reasons[a] for a in out.index]
+    out["reason_details"] = [details[a] for a in out.index]
+    out["reason_codes"] = [[d["code"] for d in details[a]] for a in out.index]
+
+    # The same score on a 0-100 scale. This IS risk_score (no separate
+    # calibration): verdict bands in these units are YES >= 70 with 3+ voting
+    # signals, NO < 30, MAYBE between - see verdict_for() and SCORING_BANDS.
+    out["risk_score_100"] = (out["risk_score"] * 100).round(1)
+    out["rule_score_100"] = (out["rule_score"] * 100).round(1)
+    out["ml_score_100"] = (out["ml_score"] * 100).round(1)
+    out["profile"] = profile
 
     return out.sort_values("risk_score", ascending=False)
 

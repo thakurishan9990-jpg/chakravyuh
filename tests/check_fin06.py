@@ -156,10 +156,60 @@ def step2_signals():
           and "ratio_consistency" in PROFILES["mule"]["non_voting"])
 
 
+def _client():
+    os.environ.pop("GEMINI_API_KEY", None)   # checks never call the real API
+    os.environ.pop("GOOGLE_API_KEY", None)
+    from fastapi.testclient import TestClient
+    from mock_api.app import app
+    c = TestClient(app)
+    c.post("/simulate", params={"mode": "mule"})
+    return c
+
+
+def step3_reason_codes():
+    print("Step 3 - reason codes + numeric score")
+    import re
+    c = _client()
+    body = c.get("/accounts").json()
+    accts = body["accounts"]
+    check("/accounts returns a scoring description", "verdict" in body.get("scoring", {}))
+    check("every account has risk_score_100 in 0-100",
+          all(0 <= a["risk_score_100"] <= 100 for a in accts))
+    check("risk_score_100 == risk_score * 100",
+          all(abs(a["risk_score_100"] - a["risk_score"] * 100) < 0.051 for a in accts))
+    check("V1 fields still present",
+          all(k in accts[0] for k in ("verdict", "confidence", "risk_score",
+                                      "reasons", "is_scam")))
+    yes = [a for a in accts if a["verdict"] == "YES"]
+    check("every YES account carries reason codes",
+          all(a["reason_codes"] for a in yes))
+    codes = {code for a in accts for code in a["reason_codes"]}
+    for expected in ("RAPID_PASSTHROUGH", "LOW_BALANCE_RETENTION",
+                     "FAN_IN_FAN_OUT_SPIKE"):
+        check(f"code {expected} emitted", expected in codes)
+    check("dynamic CROSS_BANK_CHAIN_DEPTH_<n> codes emitted",
+          any(re.fullmatch(r"CROSS_BANK_CHAIN_DEPTH_\d+", x) for x in codes),
+          ", ".join(sorted(x for x in codes if "DEPTH" in x)))
+    check("reason codes and details line up",
+          all(len(a["reason_codes"]) == len(a["reason_details"]) == len(a["reasons"])
+              for a in accts))
+    d = yes[0]["reason_details"][0]
+    check("reason detail has value/threshold/weight",
+          all(k in d for k in ("code", "value", "threshold", "weight",
+                               "counts_toward_verdict")))
+    one = c.get(f"/v1/accounts/{yes[0]['account']}")
+    check("/v1/accounts/{vpa} works", one.status_code == 200
+          and one.json()["reason_codes"] == yes[0]["reason_codes"])
+    check("/v1/accounts/{vpa} 404s on unknown", c.get("/v1/accounts/nobody@x").status_code == 404)
+    return c
+
+
 if __name__ == "__main__":
-    steps = sys.argv[1:] or ["1", "2"]
+    steps = sys.argv[1:] or ["1", "2", "3"]
     if "1" in steps:
         step1_dataset()
     if "2" in steps:
         step2_signals()
+    if "3" in steps:
+        step3_reason_codes()
     print(f"\nALL {len(RESULTS)} CHECKS PASSED")
