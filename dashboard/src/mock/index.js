@@ -188,6 +188,22 @@ export function investigate({ target_type, target_id }) {
     },
   };
 }
+const story = edges.filter((e) =>
+  nodes.some((n) => n.id === e.source && n.chain_id === "CH-1"),
+);
+export const caseStudy = {
+  chain_id: "CH-1",
+  banks: 5,
+  transfers: story.length,
+  accounts: nodes.slice(0, 5).map(({ id, bank }) => ({ id, bank })),
+  first_amount: story[0].amount,
+  last_amount: story.at(-1).amount,
+  minutes: Math.round(
+    (Date.parse(story.at(-1).timestamp) - Date.parse(story[0].timestamp)) /
+      60000,
+  ),
+  cash_out: 0,
+};
 const wallets = [0, 1, 2].map((i) => ({
   address: "0x" + String(10239 + i).repeat(8),
   risk_score: 88 - i * 25,

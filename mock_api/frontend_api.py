@@ -394,6 +394,46 @@ def account(account_id: str):
     }
 
 
+def _longest_path(rows):
+    """Longest sequence of transfers where each is sent by the account that
+    received the one before it."""
+    best = []
+    for t in rows.itertuples():
+        before = [p for p in best if p[-1].receiver == t.sender and p[-1].timestamp < t.timestamp]
+        best.append(max(before, key=len, default=[]) + [t])
+    return max(best, key=len)
+
+
+@router.get("/case-study")
+def case_study():
+    """The landing page's example: from the latest run of each detected chain,
+    the path through the most banks. Runs that are one straight line come
+    first, then larger amounts. These are the transfers the linked accounts
+    show in their money trail."""
+    v = get_view()
+    options = []
+    for chain, members in v.members.items():
+        rows = v.chain_moves(chain)
+        latest = rows[rows["timestamp"] > rows["timestamp"].max() - RUN_GAP]
+        path = _longest_path(latest)
+        accounts = [path[0].sender] + [t.receiver for t in path]
+        banks = len({v.bank(a) for a in accounts})
+        options.append(((banks, len(path) == len(latest), path[0].amount), chain, path, accounts))
+    if not options:
+        raise HTTPException(status_code=404, detail="No chains detected in this dataset")
+    (banks, _, _), chain, path, accounts = max(options, key=lambda o: o[0])
+    first, last = path[0], path[-1]
+    cash = v.cash[(v.cash["sender"] == last.receiver) & (v.cash["timestamp"] > last.timestamp)
+                  & (v.cash["timestamp"] <= last.timestamp + RUN_GAP)]
+    return {
+        "chain_id": chain, "banks": banks, "transfers": len(path),
+        "accounts": [{"id": v.ids[a], "bank": v.bank(a)} for a in accounts],
+        "first_amount": int(round(first.amount)), "last_amount": int(round(last.amount)),
+        "minutes": int(round((last.timestamp - first.timestamp).total_seconds() / 60)),
+        "cash_out": int(round(cash["amount"].sum())),
+    }
+
+
 # ---------------------------------------------------------------------------
 class InvestigateRequest(BaseModel):
     target_type: Literal["account", "chain", "triage"]

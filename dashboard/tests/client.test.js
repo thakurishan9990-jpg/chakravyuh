@@ -39,10 +39,17 @@ test("API first and offline fallback", async (t) => {
   });
   assert.equal((await api.falsePositives()).feedback_log.length, 1);
   assert.equal((await api.metrics()).thresholds.length, 101);
+  const story = await api.caseStudy();
+  assert.equal(story.accounts.length, story.transfers + 1);
+  assert.deepEqual(
+    [story.first_amount, story.last_amount, story.minutes],
+    [480000, 477000, 18],
+  );
   assert.ok(console.warn.mock.callCount() > 0, "fallback is announced");
   assert.deepEqual(demoSources().sort(), [
     "account",
     "alerts",
+    "caseStudy",
     "cryptoFlows",
     "falsePositives",
     "feedback",

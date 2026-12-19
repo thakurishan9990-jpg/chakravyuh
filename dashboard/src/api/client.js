@@ -93,6 +93,7 @@ export const api = {
           .map((row, i) => arriving(row, Date.now() - (SEED - i) * GAP))
           .reverse()
       : [],
+  caseStudy: () => request("caseStudy", "case-study", () => mock.caseStudy),
   summary: () => request("summary", "summary", mock.summary),
   alerts: (limit = 20) =>
     request("alerts", "alerts?limit=" + limit, () =>

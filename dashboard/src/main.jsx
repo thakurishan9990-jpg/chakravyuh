@@ -27,7 +27,7 @@ import {
 import "@fontsource-variable/geist/index.css";
 import "@fontsource-variable/geist-mono/index.css";
 import { api, banks } from "./api/client";
-import { rupees, ago } from "./lib/format";
+import { rupees, word, duration } from "./lib/format";
 import Scene from "./Scene";
 import Select from "./Select";
 import "./style.css";
@@ -86,7 +86,62 @@ function Tile({ children, className = "", source }) {
 function Badge({ value }) {
   return <span className={"badge " + value}>{value}</span>;
 }
-function Home({ data }) {
+function CaseStudy() {
+  const [c, set] = useState(null);
+  useEffect(() => {
+    api
+      .caseStudy()
+      .then(set)
+      .catch(() => set(false));
+  }, []);
+  return (
+    <Tile className="story" source="caseStudy">
+      <div id="story">
+        <small>Case 01 &nbsp; / &nbsp; Rapid pass-through</small>
+        <h2>
+          {c
+            ? word(c.banks) + (c.banks === 1 ? " bank." : " banks.")
+            : "Many banks."}
+          <br />
+          One chain.
+        </h2>
+        {c ? (
+          <p>
+            {rupees(c.first_amount)} leaves an account at {c.accounts[0].bank}.
+            By transfer {c.transfers}, {rupees(c.last_amount)} reaches{" "}
+            {c.accounts.at(-1).bank === c.accounts[0].bank ? "another" : "an"}{" "}
+            account at {c.accounts.at(-1).bank}. Just {duration(c.minutes)}{" "}
+            separate the first and last transfers.
+            {c.cash_out > 0 &&
+              " Then " + rupees(c.cash_out) + " is withdrawn as cash."}
+          </p>
+        ) : (
+          <p>
+            {c === false
+              ? "No mule chain was found in the current dataset."
+              : "Loading a detected chain…"}
+          </p>
+        )}
+        {c && (
+          <Link className="textLink" to={path(c.accounts[0].id)}>
+            Inspect the evidence <ArrowRight />
+          </Link>
+        )}
+      </div>
+      <div className="stack">
+        {/* Empty rows hold the space while loading */}
+        {(c?.accounts ?? Array.from({ length: 5 }, () => null)).map((a, i) => (
+          <Link key={i} to={a ? path(a.id) : "/network"}>
+            <span>0{i + 1}</span>
+            {a?.bank ?? "…"}
+            <ChevronRight />
+          </Link>
+        ))}
+      </div>
+    </Tile>
+  );
+}
+function Home() {
   const sections = [
     [
       "Trace",
@@ -161,41 +216,7 @@ function Home({ data }) {
         </button>
         <small>FIN06 &nbsp; / &nbsp; Synthetic data</small>
       </div>
-      <Tile className="story">
-        <div id="story">
-          <small>Case 01 &nbsp; / &nbsp; Rapid pass-through</small>
-          <h2>
-            Five banks.
-            <br />
-            One chain.
-          </h2>
-          <p>
-            ₹4,80,000 leaves Northfield. By the fourth transfer, ₹4,77,000
-            reaches Lakeshore. Just 18 minutes separate the first and last
-            transfers.
-          </p>
-          <Link className="textLink" to={path(first)}>
-            Inspect the evidence <ArrowRight />
-          </Link>
-        </div>
-        <div className="stack">
-          {banks.map((b, i) => (
-            <Link
-              key={b}
-              to={path(
-                "ACC-" +
-                  ["NF", "SC", "MB", "KB", "LS"][i] +
-                  "-" +
-                  (20417 + i * 127),
-              )}
-            >
-              <span>0{i + 1}</span>
-              {b}
-              <ChevronRight />
-            </Link>
-          ))}
-        </div>
-      </Tile>
+      <CaseStudy />
       <div id="workflow">
         <small>Investigation workflow</small>
         <h2>From alert to decision.</h2>

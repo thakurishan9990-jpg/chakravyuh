@@ -69,6 +69,16 @@ def run(c, seed):
     check("detected chains equal planted chains", None not in detected and
           sorted(map(sorted, planted.values())) == sorted(map(sorted, detected.values())))
 
+    case = get(c, "case-study")
+    trail = c.get("/api/accounts/" + case["accounts"][0]["id"]).json()["trail"]
+    hops = {(t["from"], t["to"]): t["amount"] for t in trail}
+    ids = [a["id"] for a in case["accounts"]]
+    pairs = list(zip(ids, ids[1:]))
+    check("case study matches the linked account's money trail",
+          len(pairs) == case["transfers"] and all(p in hops for p in pairs)
+          and hops[pairs[0]] == case["first_amount"] and hops[pairs[-1]] == case["last_amount"]
+          and case["banks"] == len({a["bank"] for a in case["accounts"]}), json.dumps(case))
+
     al = get(c, "alerts?limit=20")
     check("alerts newest first, flagged only", 0 < len(al) <= 20 and all(
         a["verdict"] != "CLEAR" for a in al)
