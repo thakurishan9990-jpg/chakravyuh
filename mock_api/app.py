@@ -10,7 +10,7 @@ sys.path.append(os.path.dirname(__file__))
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "generator"))
 from db import (init_db, insert_transaction, insert_many,
                 fetch_all_transactions, clear_transactions)
-from generator import generate_dataset, CITIES, CATEGORY_RISK
+from generator import generate_dataset, ground_truth_summary, CITIES, CATEGORY_RISK
 import scoring
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
@@ -47,6 +47,13 @@ class Transaction(BaseModel):
     city: Optional[str] = None
     lat: Optional[float] = None
     lon: Optional[float] = None
+    sender_bank: Optional[str] = None
+    receiver_bank: Optional[str] = None
+    sender_role: Optional[str] = None
+    receiver_role: Optional[str] = None
+    sender_group: Optional[str] = None
+    receiver_group: Optional[str] = None
+    chain_id: Optional[str] = None
 
 
 @app.get("/health")
@@ -93,14 +100,33 @@ def list_categories():
 
 
 @app.post("/simulate")
-def simulate(num_days: int = 14, normal_txns_per_day: int = 400, num_schemes: int = 3):
-    """Generates a synthetic dataset (normal + Ponzi transactions) and loads
-    it into the gateway, as if it had streamed in from real UPI traffic."""
+def simulate(num_days: int = 14, normal_txns_per_day: int = 400,
+             num_schemes: int = 3, mode: str = "mule", num_chains: int = 6,
+             num_merchants: int = 10, num_payroll: int = 2,
+             cross_bank_share: float = 0.67, seed: int = 42):
+    """Generates a synthetic dataset and loads it into the gateway, as if it
+    had streamed in from real payment traffic.
+
+    mode="mule"  (default) FIN06 multi-bank dataset: planted mule chains,
+                 legitimate merchant/payroll hubs, ordinary users. num_schemes
+                 is ignored.
+    mode="ponzi" the original V1 dataset (normal traffic + Ponzi rings).
+    mode="both"  mule dataset plus num_schemes Ponzi rings.
+    """
+    if mode not in ("mule", "ponzi", "both"):
+        raise HTTPException(status_code=400, detail="mode must be mule, ponzi or both")
     clear_transactions()
+    kwargs = {}
+    if mode in ("mule", "both"):
+        kwargs = dict(num_chains=num_chains, num_merchants=num_merchants,
+                      num_payroll=num_payroll, cross_bank_share=cross_bank_share,
+                      seed=seed)
     data = generate_dataset(
         num_days=num_days,
         normal_txns_per_day=normal_txns_per_day,
         num_schemes=num_schemes,
+        mode=mode,
+        **kwargs,
     )
     for tx in data:
         tx["is_scam"] = int(tx["is_scam"])
@@ -108,9 +134,11 @@ def simulate(num_days: int = 14, normal_txns_per_day: int = 400, num_schemes: in
     scoring.invalidate()
     scam_count = sum(1 for t in data if t["is_scam"])
     return {
+        "mode": mode,
         "loaded": len(data),
         "scam_labeled": scam_count,
         "scam_pct": round(scam_count / len(data) * 100, 1),
+        "ground_truth": ground_truth_summary(data),
     }
 
 

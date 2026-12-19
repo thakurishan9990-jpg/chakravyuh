@@ -29,14 +29,26 @@ def init_db():
             category TEXT DEFAULT 'p2p',
             city TEXT,
             lat REAL,
-            lon REAL
+            lon REAL,
+            sender_bank TEXT,
+            receiver_bank TEXT,
+            sender_role TEXT,
+            receiver_role TEXT,
+            sender_group TEXT,
+            receiver_group TEXT,
+            chain_id TEXT
         )
         """
     )
     # Add columns if upgrading an older database
     existing = {r[1] for r in conn.execute("PRAGMA table_info(transactions)")}
     for col, decl in [("category", "TEXT DEFAULT 'p2p'"), ("city", "TEXT"),
-                      ("lat", "REAL"), ("lon", "REAL")]:
+                      ("lat", "REAL"), ("lon", "REAL"),
+                      # FIN06 multi-bank fields (bank per account, ground truth)
+                      ("sender_bank", "TEXT"), ("receiver_bank", "TEXT"),
+                      ("sender_role", "TEXT"), ("receiver_role", "TEXT"),
+                      ("sender_group", "TEXT"), ("receiver_group", "TEXT"),
+                      ("chain_id", "TEXT")]:
         if col not in existing:
             conn.execute(f"ALTER TABLE transactions ADD COLUMN {col} {decl}")
     conn.commit()
@@ -44,6 +56,16 @@ def init_db():
 
 
 _NULL_SENTINELS = {"", "none", "nan", "null", "na"}
+
+COLUMNS = ["sender", "receiver", "amount", "type", "timestamp", "is_scam",
+           "scheme_id", "category", "city", "lat", "lon",
+           "sender_bank", "receiver_bank", "sender_role", "receiver_role",
+           "sender_group", "receiver_group", "chain_id"]
+
+_INSERT_SQL = (
+    f"INSERT INTO transactions ({', '.join(COLUMNS)}) "
+    f"VALUES ({', '.join(':' + c for c in COLUMNS)})"
+)
 
 
 def _clean(tx: dict) -> dict:
@@ -54,7 +76,10 @@ def _clean(tx: dict) -> dict:
     at the boundary rather than defending against it everywhere later.
     """
     tx = dict(tx)
-    for field in ("scheme_id", "city", "category"):
+    for c in COLUMNS:
+        tx.setdefault(c, None)
+    for field in ("scheme_id", "city", "category", "chain_id",
+                  "sender_group", "receiver_group"):
         v = tx.get(field)
         if isinstance(v, str) and v.strip().lower() in _NULL_SENTINELS:
             tx[field] = None
@@ -66,15 +91,7 @@ def _clean(tx: dict) -> dict:
 def insert_transaction(tx: dict):
     tx = _clean(tx)
     conn = get_conn()
-    conn.execute(
-        """
-        INSERT INTO transactions
-          (sender, receiver, amount, type, timestamp, is_scam, scheme_id, category, city, lat, lon)
-        VALUES
-          (:sender, :receiver, :amount, :type, :timestamp, :is_scam, :scheme_id, :category, :city, :lat, :lon)
-        """,
-        tx,
-    )
+    conn.execute(_INSERT_SQL, tx)
     conn.commit()
     conn.close()
 
@@ -83,15 +100,7 @@ def insert_many(txs: list):
     """Bulk insert - far faster than one-at-a-time for 13k rows."""
     txs = [_clean(t) for t in txs]
     conn = get_conn()
-    conn.executemany(
-        """
-        INSERT INTO transactions
-          (sender, receiver, amount, type, timestamp, is_scam, scheme_id, category, city, lat, lon)
-        VALUES
-          (:sender, :receiver, :amount, :type, :timestamp, :is_scam, :scheme_id, :category, :city, :lat, :lon)
-        """,
-        txs,
-    )
+    conn.executemany(_INSERT_SQL, txs)
     conn.commit()
     conn.close()
 

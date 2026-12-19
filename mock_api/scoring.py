@@ -30,7 +30,11 @@ def _load_df():
         return df
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     for col, default in [("category", "p2p"), ("city", None),
-                          ("lat", np.nan), ("lon", np.nan)]:
+                          ("lat", np.nan), ("lon", np.nan),
+                          ("sender_bank", None), ("receiver_bank", None),
+                          ("sender_role", None), ("receiver_role", None),
+                          ("sender_group", None), ("receiver_group", None),
+                          ("chain_id", None)]:
         if col not in df.columns:
             df[col] = default
     return df
