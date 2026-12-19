@@ -22,6 +22,7 @@ import scoring  # noqa: E402
 from detection.investigator import investigate, triage_queue  # noqa: E402
 from detection.detector import SCORING_BANDS  # noqa: E402
 from detection.streaming import replay as _stream_replay  # noqa: E402
+from detection.graph import build_graph, SCOPES as GRAPH_SCOPES  # noqa: E402
 from detection.evaluation import (evaluate_detection,  # noqa: E402
                                   OPERATING_POINTS, PRIMARY_OPERATING_POINT)
 
@@ -364,6 +365,41 @@ def stream_replay(checkpoints: int = 20, include_flagged: bool = True):
         res = {**res, "timeline": [{k: v for k, v in p.items() if k != "flagged"}
                                    for p in res["timeline"]]}
     return {"available": True, **res}
+
+
+@app.get("/v1/graph")
+def graph(scope: str = "suspicious", account: Optional[str] = None,
+          chain_id: Optional[str] = None, hops: int = 1,
+          min_amount: Optional[float] = None, hub_neighbours: int = 8,
+          aggregate: bool = False, max_edges: int = 5000):
+    """Account/transaction network for a clickable graph view.
+
+    scope=suspicious (default)  flagged accounts, every planted mule chain with
+                                its money trail, and each legit hub with its
+                                top counterparties
+    scope=chain&chain_id=M1     one planted chain's laundering flow (or a
+                                detected traced_chain_id)
+    scope=account&account=X     ego network, `hops` deep
+    scope=all                   everything (use aggregate=true)
+
+    Nodes carry bank_id, verdict, 0-100 score, reason codes, a style_group
+    (mule_chain / legit_hub / hub_cluster / flagged / victim / cash_out /
+    other) and ground truth kept separate from the detector's view. Edges are
+    transactions (amount, timestamp, cross_bank) or, with aggregate=true, one
+    edge per sender->receiver pair with count and total."""
+    if scope not in GRAPH_SCOPES:
+        raise HTTPException(status_code=400, detail=f"scope must be one of {list(GRAPH_SCOPES)}")
+    df, scored = scoring.get_scored()
+    if scored is None:
+        return {"nodes": [], "edges": [], "available": False}
+    try:
+        g = build_graph(df, scored, scope=scope, account=account, chain_id=chain_id,
+                        hops=max(1, min(hops, 3)), min_amount=min_amount,
+                        hub_neighbours=max(0, min(hub_neighbours, 50)),
+                        aggregate=aggregate, max_edges=max(1, max_edges))
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e).strip("'\""))
+    return {"available": True, **g}
 
 
 @app.get("/sweep")

@@ -317,8 +317,64 @@ def step6_streaming(c=None):
     return c
 
 
+def _graph_ok(g):
+    ids = {n["id"] for n in g["nodes"]}
+    return (len(ids) == len(g["nodes"])
+            and all(e["source"] in ids and e["target"] in ids for e in g["edges"]))
+
+
+def step7_graph(c=None):
+    print("Step 7 - graph API")
+    from datetime import datetime
+    c = c or _client()
+    r = c.get("/v1/graph")
+    check("/v1/graph responds", r.status_code == 200)
+    g = r.json()
+    check("no dangling edges, unique node ids (suspicious)", _graph_ok(g),
+          f"{g['stats']['nodes']} nodes, {g['stats']['edges']} edges")
+    n = next(x for x in g["nodes"] if x["kind"] == "account")
+    for k in ("id", "bank_id", "verdict", "risk_score_100", "style_group",
+              "reason_codes", "ground_truth", "detected"):
+        check(f"node has {k}", k in n)
+    e = g["edges"][0]
+    for k in ("source", "target", "amount", "timestamp", "cross_bank"):
+        check(f"edge has {k}", k in e)
+    check("edge timestamps are ISO 8601",
+          all(datetime.fromisoformat(x["timestamp"]) for x in g["edges"][:50]))
+    groups = g["stats"]["by_style_group"]
+    check("mule chains and legit hubs are marked distinctly",
+          groups.get("mule_chain") == 36 and groups.get("legit_hub") == 12)
+    check("clusters list every planted chain and hub",
+          len(g["clusters"]["mule_chains"]) == 6 and len(g["clusters"]["hub_clusters"]) >= 12)
+    check("no node is both mule_chain and legit_hub",
+          not any(x["style_group"] == "mule_chain" and (x["ground_truth"] or {}).get("role") == "legit_hub"
+                  for x in g["nodes"]))
+    check("cash-out terminals are per account, not one shared hub",
+          all(x["id"].startswith("cash:") for x in g["nodes"] if x["kind"] == "cash_out")
+          and groups.get("cash_out", 0) > 1)
+    ch = c.get("/v1/graph", params={"scope": "chain", "chain_id": "M1"}).json()
+    check("chain scope: valid graph, only M1 flow edges",
+          _graph_ok(ch) and all(x["chain_id"] == "M1" for x in ch["edges"]))
+    check("chain scope: mule nodes are exactly M1's members",
+          {x["ground_truth"]["chain_id"] for x in ch["nodes"] if x["style_group"] == "mule_chain"} == {"M1"})
+    acc = next(x["id"] for x in g["nodes"] if x["style_group"] == "mule_chain")
+    eg = c.get("/v1/graph", params={"scope": "account", "account": acc, "hops": 1}).json()
+    check("account scope: valid ego graph containing the account",
+          _graph_ok(eg) and acc in {x["id"] for x in eg["nodes"]})
+    ag = c.get("/v1/graph", params={"scope": "all", "aggregate": True}).json()
+    check("aggregate: one edge per pair with counts", _graph_ok(ag)
+          and len({(x["source"], x["target"]) for x in ag["edges"]}) == len(ag["edges"])
+          and all(x["count"] >= 1 for x in ag["edges"]))
+    check("unknown chain -> 404",
+          c.get("/v1/graph", params={"scope": "chain", "chain_id": "NOPE"}).status_code == 404)
+    check("bad scope -> 400", c.get("/v1/graph", params={"scope": "x"}).status_code == 400)
+    tr = c.get("/v1/graph", params={"scope": "all", "max_edges": 100}).json()
+    check("max_edges truncates and says so", tr["truncated"] and len(tr["edges"]) == 100 and _graph_ok(tr))
+    return c
+
+
 if __name__ == "__main__":
-    steps = sys.argv[1:] or ["1", "2", "3", "4", "5", "6"]
+    steps = sys.argv[1:] or ["1", "2", "3", "4", "5", "6", "7"]
     if "1" in steps:
         step1_dataset()
     if "2" in steps:
@@ -331,5 +387,7 @@ if __name__ == "__main__":
     if "5" in steps:
         c = step5_agent(c)
     if "6" in steps:
-        step6_streaming(c)
+        c = step6_streaming(c)
+    if "7" in steps:
+        step7_graph(c)
     print(f"\nALL {len(RESULTS)} CHECKS PASSED")
