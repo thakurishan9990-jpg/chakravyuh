@@ -135,3 +135,24 @@ require the PSP to supply it.
 **This flags, it does not block.** Stopping a UPI payment requires NPCI and
 bank-level integration. Position it as something a PSP could plug into an
 existing fraud pipeline, with human review before any action is taken.
+
+## Deployment (Vercel + Supabase)
+
+Both halves run on Vercel as two projects from this one repo, and the data
+lives in Supabase Postgres.
+
+**Backend** (Vercel project, Root Directory = repo root `./`)
+- Entrypoint: `main.py` (re-exports the FastAPI app from `mock_api/app.py`).
+  `vercel.json` sets `maxDuration` to 60s; `.python-version` pins 3.12.
+- Environment variable: `DATABASE_URL` = Supabase's **Transaction pooler**
+  connection string (port 6543). `sslmode=require` is added automatically.
+- Optional: `GEMINI_API_KEY` for the investigation agent (falls back to a
+  template without it).
+- Vercel's filesystem is not persistent, which is why storage moved from the
+  SQLite file to Postgres. The table is created automatically on first start.
+
+**Frontend** (Vercel project, Root Directory = `dashboard`)
+- `dashboard/.env.production` -> `VITE_API_BASE_URL` = the backend's Vercel URL.
+
+**Local dev is unchanged**: with no `DATABASE_URL` set, `mock_api/db.py` uses
+`data/transactions.db` (SQLite) exactly as before, so `./start.sh` still works.

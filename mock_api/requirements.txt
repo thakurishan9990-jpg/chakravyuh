@@ -7,3 +7,4 @@ networkx
 scikit-learn
 faker
 google-generativeai
+psycopg2-binary
