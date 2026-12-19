@@ -10,7 +10,8 @@ Nothing here writes to a risk score. Evidence packets are read-only views.
 
 import pandas as pd
 
-from detection.detector import RULES, RANGE_RULES
+from detection.detector import (RANGE_RULES, DEFAULT_PROFILE, PROFILES,
+                                effective_rules, reason_code)
 
 
 # How close to a threshold counts as a "near miss" worth showing the agent.
@@ -39,21 +40,39 @@ def _rule_status(value, op, thresh):
     return False, "no"
 
 
-def rule_breakdown(row):
+def rule_breakdown(row, profile=None):
     """Every rule, whether it fired, and how close it came.
 
     The near-miss information is the point. An account that misses four rules
     by a hair is a very different case from one that misses them by a mile,
     and that difference is invisible in the risk score alone.
+
+    "Fired" is taken from the scorer's own record (reason_details) when
+    present, so guarded rules - e.g. pass-through that only counts when
+    repeated - are reported exactly as they were scored.
     """
+    profile = profile or row.get("profile", DEFAULT_PROFILE) or DEFAULT_PROFILE
+    if profile not in PROFILES:
+        profile = DEFAULT_PROFILE
+    scored_fired = None
+    if "reason_details" in row.index and isinstance(row["reason_details"], list):
+        scored_fired = {d["signal"] for d in row["reason_details"]}
+
     out = []
-    for col, op, thresh, weight, reason in RULES:
-        if col not in row.index:
+    for col, op, thresh, weight, reason in effective_rules(profile):
+        if col not in row.index or weight <= 0:
             continue
         val = row[col]
         fired, note = _rule_status(val, op, thresh)
+        if scored_fired is not None:
+            if col in scored_fired:
+                fired, note = True, "fired"
+            elif fired:
+                # Threshold met but a guard blocked it (e.g. not repeated)
+                fired, note = False, "threshold met, guard not satisfied"
         out.append({
             "signal": col,
+            "code": reason_code(col, row) if fired else None,
             "value": round(float(val), 4) if pd.notna(val) else None,
             "threshold": f"{op} {thresh}",
             "weight": weight,
@@ -67,8 +86,11 @@ def rule_breakdown(row):
             continue
         val = row[col]
         fired = bool(pd.notna(val) and lo <= val <= hi)
+        if scored_fired is not None:
+            fired = col in scored_fired
         out.append({
             "signal": col,
+            "code": reason_code(col, row) if fired else None,
             "value": round(float(val), 4) if pd.notna(val) else None,
             "threshold": f"between {lo} and {hi}",
             "weight": weight,
@@ -100,7 +122,7 @@ def transaction_summary(df, vpa, max_rows=25):
     }
 
     # Overlap: do the people paying in also get paid out? A Ponzi recycles
-    # the same pool; a normal merchant does not.
+    # the same pool; a mule chain and a normal merchant do not.
     if len(recv) and len(sent):
         senders = set(recv["sender"])
         receivers = set(sent["receiver"])
@@ -129,7 +151,85 @@ def transaction_summary(df, vpa, max_rows=25):
             counts = acct["city"].value_counts().head(5)
             summary["top_cities"] = {k: int(v) for k, v in counts.items()}
 
+    # Mule-relevant flow facts: cash leaving the system, cross-bank movement
+    if "type" in df.columns:
+        cash = sent[sent["type"] == "withdrawal"]
+        summary["cash_withdrawn"] = money(cash["amount"]) if len(cash) else 0.0
+        summary["cash_withdrawals"] = int(len(cash))
+    if "sender_bank" in df.columns and "receiver_bank" in df.columns:
+        moved = pd.concat([recv, sent])
+        if len(moved):
+            xb = moved[moved["sender_bank"] != moved["receiver_bank"]]
+            summary["cross_bank_share_of_value"] = round(
+                float(xb["amount"].sum()) / float(moved["amount"].sum()), 3)
+
     return summary
+
+
+def _counterparties(df, scored, vpa, direction, top=5):
+    """Largest counterparties by value, with their bank and current verdict.
+
+    For a mule, who it receives from and who it pays are the investigation:
+    an upstream or downstream account that is itself flagged is the strongest
+    corroboration there is.
+    """
+    if df is None or df.empty:
+        return []
+    if direction == "in":
+        part = df[df["receiver"] == vpa]
+        key, bank_col = "sender", "sender_bank"
+    else:
+        part = df[df["sender"] == vpa]
+        key, bank_col = "receiver", "receiver_bank"
+    if part.empty:
+        return []
+    agg = part.groupby(key).agg(total=("amount", "sum"), count=("amount", "size"),
+                                last=("timestamp", "max"))
+    if bank_col in part.columns:
+        agg["bank"] = part.groupby(key)[bank_col].first()
+    agg = agg.sort_values("total", ascending=False).head(top)
+    out = []
+    for acct, r in agg.iterrows():
+        entry = {"account": acct, "total": round(float(r["total"]), 2),
+                 "transactions": int(r["count"]), "last": str(r["last"])}
+        if "bank" in agg.columns:
+            entry["bank"] = r["bank"] if isinstance(r["bank"], str) else None
+        if acct in scored.index:
+            entry["verdict"] = scored.at[acct, "verdict"]
+            entry["risk_score_100"] = round(float(scored.at[acct, "risk_score"]) * 100, 1)
+        else:
+            entry["verdict"] = "not scored (cash / terminal)"
+        out.append(entry)
+    return out
+
+
+def chain_context(scored, vpa, df=None):
+    """Where this account sits in traced money movement."""
+    row = scored.loc[vpa]
+    ctx = {}
+    for k in ("bank_id", "chain_depth", "chain_banks", "cross_bank_flag",
+              "chain_flows", "traced_chain_id", "fan_in", "fan_out",
+              "fan_spike_days", "pass_through_hours", "balance_retention_ratio",
+              "drained_inflows"):
+        if k in row.index:
+            v = row[k]
+            if isinstance(v, str) or v is None:
+                ctx[k] = v
+            elif pd.notna(v):
+                ctx[k] = round(float(v), 3)
+    tid = row.get("traced_chain_id") if "traced_chain_id" in row.index else None
+    if isinstance(tid, str) and "traced_chain_id" in scored.columns:
+        peers = scored[(scored["traced_chain_id"] == tid) & (scored.index != vpa)]
+        ctx["same_traced_chain"] = [
+            {"account": a, "bank": peers.at[a, "bank_id"] if "bank_id" in peers.columns else None,
+             "verdict": peers.at[a, "verdict"],
+             "risk_score_100": round(float(peers.at[a, "risk_score"]) * 100, 1)}
+            for a in peers.sort_values("risk_score", ascending=False).index[:8]
+        ]
+    if df is not None:
+        ctx["upstream"] = _counterparties(df, scored, vpa, "in")
+        ctx["downstream"] = _counterparties(df, scored, vpa, "out")
+    return ctx
 
 
 def build_packet(scored, vpa, df=None, peer_reference=None):
@@ -138,13 +238,14 @@ def build_packet(scored, vpa, df=None, peer_reference=None):
     scored          - output of score_accounts()
     vpa             - account to investigate
     df              - raw transaction frame, optional but strongly recommended
-    peer_reference  - optional VPA of a confirmed operator, for comparison
+    peer_reference  - optional VPA of a confirmed (YES) account, for comparison
     """
     if vpa not in scored.index:
         raise KeyError(f"{vpa} not present in scored accounts")
 
     row = scored.loc[vpa]
     rules = rule_breakdown(row)
+    profile = row.get("profile", DEFAULT_PROFILE) if "profile" in row.index else DEFAULT_PROFILE
 
     fired = [r for r in rules if r["fired"]]
     near = [r for r in rules if not r["fired"] and "near miss" in r["status"]]
@@ -157,8 +258,11 @@ def build_packet(scored, vpa, df=None, peer_reference=None):
         "verdict": row.get("verdict", "UNKNOWN"),
         "confidence": round(float(row.get("confidence", 0)), 3),
         "tier": row.get("risk_tier", "unknown"),
+        "risk_score_100": round(float(row.get("risk_score", 0)) * 100, 1),
+        "profile": profile,
+        "reason_codes": list(row["reason_codes"]) if "reason_codes" in row.index else [],
         "signals_fired": [
-            {"signal": r["signal"], "value": r["value"],
+            {"signal": r["signal"], "code": r.get("code"), "value": r["value"],
              "threshold": r["threshold"], "meaning": r["meaning"]}
             for r in fired
         ],
@@ -182,6 +286,8 @@ def build_packet(scored, vpa, df=None, peer_reference=None):
 
     if df is not None:
         packet["activity"] = transaction_summary(df, vpa)
+
+    packet["chain"] = chain_context(scored, vpa, df=df)
 
     if peer_reference is not None and peer_reference in scored.index:
         peer = scored.loc[peer_reference]
@@ -208,6 +314,8 @@ def packet_to_text(packet):
              f"(rules {packet['rule_score']}, model {packet['ml_score']})")
     L.append(f"Current verdict: {packet['verdict']} "
              f"at {packet['confidence']:.0%} confidence, tier {packet['tier']}")
+    if packet.get("reason_codes"):
+        L.append("Reason codes: " + ", ".join(packet["reason_codes"]))
     L.append("")
 
     if packet["signals_fired"]:
@@ -242,16 +350,39 @@ def packet_to_text(packet):
             L.append(f"  {k}: {v}")
         L.append("")
 
+    ch = packet.get("chain")
+    if ch:
+        L.append("MONEY MOVEMENT:")
+        for k in ("bank_id", "pass_through_hours", "balance_retention_ratio",
+                  "drained_inflows", "fan_in", "fan_out", "fan_spike_days",
+                  "chain_depth", "chain_flows", "chain_banks", "cross_bank_flag"):
+            if k in ch:
+                L.append(f"  {k}: {ch[k]}")
+        for label, key in (("UPSTREAM (largest senders in)", "upstream"),
+                           ("DOWNSTREAM (largest receivers out)", "downstream")):
+            if ch.get(key):
+                L.append(f"  {label}:")
+                for c in ch[key]:
+                    L.append(f"    {c['account']} bank={c.get('bank')} "
+                             f"total={c['total']} n={c['transactions']} "
+                             f"verdict={c.get('verdict')}")
+        if ch.get("same_traced_chain"):
+            L.append("  OTHER ACCOUNTS IN THE SAME TRACED CHAIN:")
+            for c in ch["same_traced_chain"]:
+                L.append(f"    {c['account']} bank={c.get('bank')} "
+                         f"verdict={c['verdict']} score={c['risk_score_100']}")
+        L.append("")
+
     cmp_ = packet.get("comparison")
     if cmp_:
-        L.append(f"COMPARISON WITH CONFIRMED OPERATOR {cmp_['compared_to']} "
+        L.append(f"COMPARISON WITH CONFIRMED (YES) ACCOUNT {cmp_['compared_to']} "
                  f"(score {cmp_['peer_risk_score']}):")
         L.append(f"  shares {len(cmp_['signals_in_common'])} signals "
-                 f"({cmp_['overlap_ratio']:.0%} of the operator's profile)")
+                 f"({cmp_['overlap_ratio']:.0%} of that account's profile)")
         if cmp_["signals_in_common"]:
             L.append("  in common: " + ", ".join(cmp_["signals_in_common"]))
         if cmp_["signals_peer_has_that_this_lacks"]:
-            L.append("  operator has, this lacks: "
+            L.append("  confirmed account has, this lacks: "
                      + ", ".join(cmp_["signals_peer_has_that_this_lacks"]))
 
     return "\n".join(L)

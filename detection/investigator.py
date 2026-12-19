@@ -30,25 +30,46 @@ from detection.evidence import build_packet, packet_to_text
 MODEL = "gemini-3.6-flash"
 MAX_TOKENS = 3000
 
-SYSTEM = """You are a fraud analyst assistant at a payment processor, triaging \
-accounts a rule-based Ponzi detector could not resolve. Your reader is a busy \
-human analyst who will act on your note.
+SYSTEM = """You are a fraud analyst assistant at a bank's financial \
+intelligence unit, triaging accounts a rule-based money-mule detector flagged \
+or could not resolve. Your reader is a busy human analyst who will act on your \
+note - typically by requesting a debit freeze or an inter-bank information \
+request.
 
-The detector looks for Ponzi scheme operators: accounts paying fixed-percentage \
-returns funded by new deposits rather than real revenue. Its six signal families \
-are payout ratio consistency, payout timing regularity, transaction-graph \
-fan-in/fan-out, geographic velocity, merchant category concentration, and money \
-velocity / pass-through.
+The detector looks for MULE ACCOUNTS: accounts that receive fraud proceeds and \
+pass them on within minutes to hours, so that money hops through a chain of \
+accounts - often across different banks - before being withdrawn as cash. Its \
+signal families are:
+- pass-through velocity: hours from money landing until 80% of it has left
+- balance retention: how much of each inflow is still there 24h later
+- fan-in / fan-out: many senders in and several receivers out on the same day
+- chain tracing: how many consecutive hops the money can be followed through \
+(chain_depth), how many separate times the account relayed money \
+(chain_flows), and whether the chain crosses bank boundaries (cross_bank_flag)
+- supporting V1 signals: same-day turnover, out/in ratio, geography, category.
+Ponzi payout-ratio signals are context only for this detector.
+
+Legitimate look-alikes you must rule out explicitly:
+- merchants and billers: very high fan-in, but money stays (high retention, \
+pass-through measured in days) and outflows go to one owner/supplier
+- payroll: one funding credit then a same-day salary run - fast, but a single \
+event, not repeated
+- a fraud VICTIM: an ordinary account that paid into a mule chain once, often \
+right after payday. It is traced into ONE chain (chain_flows = 1). A victim \
+needs outreach, not a freeze.
 
 Rules for your note:
-- Cite specific numbers from the evidence. "High turnover" is useless; \
-"same-day turnover 0.94 across 12 active days" is actionable.
+- Cite specific numbers from the evidence. "Moves money fast" is useless; \
+"median pass-through 1.4h across 9 inflows, 3% retained after 24h" is actionable.
+- Use the upstream/downstream counterparties and the other accounts in the \
+same traced chain. A flagged account on either side is strong corroboration; \
+name the banks involved when money crosses banks.
 - Near misses matter. Several signals just under threshold is a different case \
 from several signals far below it. Say which you are looking at.
-- If the rules and the anomaly model disagree, address that directly - it is \
-usually the most informative thing in the packet.
-- Say what would settle the question. Name the one piece of evidence that would \
-move this to escalate or dismiss.
+- If the rules and the anomaly model disagree, address that directly.
+- Say what would settle the question - e.g. device/IP overlap with other chain \
+accounts, KYC on the downstream account at the other bank, or whether the \
+account holder can explain the inflows.
 - Never invent data. If the packet does not contain something, say it is unknown.
 - You are not deciding. You are preparing a decision for a human.
 
@@ -91,15 +112,32 @@ def _fallback_note(packet):
     """Deterministic case note when the API is unavailable.
 
     Clearly labelled so a reader never mistakes template output for model
-    reasoning.
+    reasoning. Built only from the evidence packet.
     """
     fired = packet["signals_fired"]
     near = packet["signals_near_miss"]
     gap = packet.get("layer_disagreement", 0)
     score = packet["risk_score"]
+    ch = packet.get("chain", {}) or {}
+    codes = packet.get("reason_codes") or [s.get("code") or s["signal"] for s in fired]
 
-    if len(fired) >= 3 and score >= 0.55:
-        rec, prio, conf = "escalate", 1, 0.6
+    depth = int(ch.get("chain_depth", 0) or 0)
+    flows = int(ch.get("chain_flows", 0) or 0)
+    cross = bool(ch.get("cross_bank_flag"))
+    pth = ch.get("pass_through_hours")
+    ret = ch.get("balance_retention_ratio")
+    flagged_neighbours = [c["account"] for key in ("upstream", "downstream")
+                          for c in ch.get(key, []) if c.get("verdict") in ("YES", "MAYBE")]
+    flagged_neighbours += [c["account"] for c in ch.get("same_traced_chain", [])
+                           if c.get("verdict") in ("YES", "MAYBE")]
+    flagged_neighbours = list(dict.fromkeys(flagged_neighbours))
+
+    likely_victim = depth >= 3 and flows <= 1 and len(fired) <= 2
+
+    if likely_victim:
+        rec, prio, conf = "needs_more_data", 3, 0.45
+    elif len(fired) >= 3 and score >= 0.55:
+        rec, prio, conf = "escalate", 1 if (cross or flagged_neighbours) else 2, 0.6
     elif len(fired) == 0 and not near:
         rec, prio, conf = "dismiss", 5, 0.6
     elif gap > 0.45:
@@ -109,21 +147,43 @@ def _fallback_note(packet):
     else:
         rec, prio, conf = "dismiss", 4, 0.45
 
-    names = [s["signal"] for s in fired] or ["none"]
-    rationale = (
-        f"Score {score} from {len(fired)} fired signal(s): {', '.join(names)}. "
-        f"{len(near)} further signal(s) sat just below threshold. "
-        f"Rule/model gap is {gap}."
-    )
+    parts = [f"Score {round(score * 100)}/100 from {len(fired)} fired signal(s)"
+             + (f": {', '.join(codes)}." if codes else ".")]
+    if pth is not None and ret is not None:
+        parts.append(f"Median pass-through {pth}h, {ret:.0%} of inflows retained after 24h.")
+    if depth:
+        parts.append(f"Traced chain depth {depth} hop(s) over {flows} separate flow(s)"
+                     + (f", across {int(ch.get('chain_banks', 0))} banks." if cross else ", single bank."))
+    if flagged_neighbours:
+        parts.append(f"{len(flagged_neighbours)} linked account(s) also flagged: "
+                     + ", ".join(flagged_neighbours[:3]) + ".")
+    parts.append(f"{len(near)} near miss(es); rule/model gap {gap}.")
+
+    if likely_victim:
+        headline = "Traced into one chain once - possible fraud victim, not a mule"
+        settle = ("Contact the account holder: did they knowingly send this payment, "
+                  "or were they deceived? A victim needs outreach, not a freeze.")
+    elif cross:
+        banks = sorted({c.get("bank") for c in ch.get("downstream", []) if c.get("bank")})
+        headline = f"Repeated fast pass-through in a cross-bank chain, depth {depth}"
+        settle = ("Inter-bank request for KYC and device/IP data on the downstream "
+                  f"account(s){' at ' + ', '.join(banks) if banks else ''}; shared "
+                  "devices across chain accounts would confirm a coordinated mule ring.")
+    elif depth >= 3:
+        headline = f"Relays money inside a single-bank chain, depth {depth}"
+        settle = ("Device/IP and login overlap with the other accounts in the same "
+                  "traced chain would confirm common control.")
+    else:
+        headline = f"{len(fired)} signals fired, {len(near)} near misses"
+        settle = ("Whether the account holder can document the source of the "
+                  "inflows and the purpose of the onward transfers.")
 
     return {
         "recommendation": rec,
         "confidence": conf,
-        "headline": f"{len(fired)} signals fired, {len(near)} near misses",
-        "rationale": rationale,
-        "what_would_settle_it": (
-            "Counterparty history for the accounts paying in - whether they are "
-            "themselves recruiting would resolve this."),
+        "headline": headline,
+        "rationale": " ".join(parts),
+        "what_would_settle_it": settle,
         "priority": prio,
         "source": "template_fallback",
     }

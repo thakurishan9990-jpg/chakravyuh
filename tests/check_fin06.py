@@ -237,8 +237,50 @@ def step4_metrics(c=None):
     return c
 
 
+def step5_agent(c=None):
+    print("Step 5 - investigation agent")
+    from mock_api import scoring
+    from detection.investigator import investigate, SYSTEM
+    from detection.evidence import build_packet, packet_to_text
+    c = c or _client()
+    check("agent prompt is about mules, not Ponzi payouts",
+          "MULE" in SYSTEM and "cross" in SYSTEM.lower() and "victim" in SYSTEM.lower())
+    accts = c.get("/accounts").json()["accounts"]
+    yes = next(a for a in accts if a["verdict"] == "YES" and a["cross_bank_flag"])
+    r = c.post(f"/v1/investigate/{yes['account']}")
+    check("/v1/investigate works without an API key", r.status_code == 200)
+    n = r.json()
+    check("fallback is labelled template_fallback", n["source"] == "template_fallback")
+    check("cross-bank YES account is escalated", n["recommendation"] == "escalate")
+    check("fallback note names banks / KYC request", "bank" in n["what_would_settle_it"].lower())
+    ev = n["evidence"]
+    check("evidence packet carries reason codes and chain context",
+          ev["reason_codes"] and ev["chain"]["chain_depth"] >= 3
+          and ev["chain"]["upstream"] and ev["chain"]["downstream"])
+    df, s = scoring.get_scored()
+    fired_scored = {d["signal"] for d in s.loc[yes["account"], "reason_details"]}
+    fired_packet = {x["signal"] for x in ev["signals_fired"]}
+    check("packet's fired signals match what the scorer fired",
+          fired_packet == fired_scored)
+    txt = packet_to_text(build_packet(s, yes["account"], df=df))
+    check("prompt text includes money-movement section", "MONEY MOVEMENT" in txt)
+
+    class Boom:
+        def generate_content(self, p):
+            raise RuntimeError("simulated outage")
+    n2 = investigate(s, yes["account"], df=df, client=Boom())
+    check("model failure degrades to template", n2["source"] == "template_fallback"
+          and "simulated outage" in n2["fallback_reason"])
+    t = c.post("/v1/triage", json={})
+    check("/v1/triage works", t.status_code == 200 and len(t.json()["notes"]) >= 1)
+    risk = {a["account"]: a["risk_score"] for a in c.get("/accounts").json()["accounts"]}
+    check("agent did not modify any risk score",
+          risk == {a["account"]: a["risk_score"] for a in accts})
+    return c
+
+
 if __name__ == "__main__":
-    steps = sys.argv[1:] or ["1", "2", "3", "4"]
+    steps = sys.argv[1:] or ["1", "2", "3", "4", "5"]
     if "1" in steps:
         step1_dataset()
     if "2" in steps:
@@ -247,5 +289,7 @@ if __name__ == "__main__":
     if "3" in steps:
         c = step3_reason_codes()
     if "4" in steps:
-        step4_metrics(c)
+        c = step4_metrics(c)
+    if "5" in steps:
+        step5_agent(c)
     print(f"\nALL {len(RESULTS)} CHECKS PASSED")
