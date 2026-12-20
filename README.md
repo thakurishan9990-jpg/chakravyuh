@@ -141,11 +141,17 @@ existing fraud pipeline, with human review before any action is taken.
 Both halves run on Vercel as two projects from this one repo, and the data
 lives in Supabase Postgres.
 
+- Dashboard: https://chakravyuh-virid.vercel.app (Vercel project `chakravyuh`)
+- API: https://chakravyuh-api.vercel.app (Vercel project `chakravyuh-api`,
+  region fra1 next to the Supabase project in eu-central-1).
+  `/health` reports `"database": "postgres"` when the database is linked.
+
 **Backend** (Vercel project, Root Directory = repo root `./`)
 - Entrypoint: `main.py` (re-exports the FastAPI app from `mock_api/app.py`).
   `vercel.json` sets `maxDuration` to 60s; `.python-version` pins 3.12.
-- Environment variable: `DATABASE_URL` = Supabase's **Transaction pooler**
-  connection string (port 6543). `sslmode=require` is added automatically.
+- Database: linked through the Supabase <-> Vercel integration, which sets
+  `POSTGRES_URL` automatically. A manual `DATABASE_URL` (Supabase's
+  Transaction pooler string, port 6543) works too.
 - Optional: `GEMINI_API_KEY` for the investigation agent (falls back to a
   template without it).
 - Vercel's filesystem is not persistent, which is why storage moved from the
