@@ -42,6 +42,13 @@ else:
 
     _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
     DATA_DIR = os.path.abspath(os.path.join(_THIS_DIR, "..", "data"))
+    if os.environ.get("VERCEL"):
+        # Deployed without a database configured: only /tmp is writable, and
+        # it is wiped between instances. Keeps the API up instead of crashing,
+        # but /health reports it so the missing DATABASE_URL is visible.
+        DATA_DIR = "/tmp/chakravyuh-data"
+        print("WARNING: no DATABASE_URL/POSTGRES_URL set on Vercel; "
+              "using temporary SQLite in /tmp (data will not persist)")
     os.makedirs(DATA_DIR, exist_ok=True)
     DB_PATH = os.path.join(DATA_DIR, "transactions.db")
 
