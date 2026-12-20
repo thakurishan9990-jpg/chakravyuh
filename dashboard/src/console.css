@@ -429,7 +429,8 @@
   font-weight: 520;
   margin-top: 6px;
 }
-.spike:hover circle {
+.spike:hover circle,
+.spike:focus-visible circle {
   fill: white;
 }
 .inspect3 .rail3:nth-child(1) {

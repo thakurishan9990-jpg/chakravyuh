@@ -75,6 +75,16 @@ a:hover {
   outline: 2px solid var(--hot);
   outline-offset: 3px;
 }
+/* Clicking a control must not leave a focus box. The browser drew its own
+   blue one on SVG controls (bank towers, chart points). Keyboard focus keeps
+   the orange ring; SVG controls show it by lifting or highlighting instead. */
+:focus:not(:focus-visible) {
+  outline: none;
+}
+.tower:focus,
+.spike:focus {
+  outline: none;
+}
 svg {
   width: 19px;
   height: 19px;
