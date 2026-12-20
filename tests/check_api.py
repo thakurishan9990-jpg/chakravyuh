@@ -51,6 +51,12 @@ def run(c, seed):
 
     g = get(c, "graph")
     nodes = {n["id"]: n for n in g["nodes"]}
+    cf = get(c, "crypto/flows")
+    check("crypto off-ramps: one wallet per detected chain, linked from graph accounts",
+          0 < len(cf["wallets"]) <= 3 and len({w["address"] for w in cf["wallets"]}) == len(cf["wallets"])
+          and all(len(w["activity"]) == 6 for w in cf["wallets"])
+          and all(l["source"] in nodes and l["amount"] > 0 for l in cf["links"]),
+          f"{len(cf['wallets'])} wallets, {len(cf['links'])} links")
     check("graph ids unique, no dangling edges", len(nodes) == len(g["nodes"]) and all(
         e["source"] in nodes and e["target"] in nodes for e in g["edges"]),
         f"{len(nodes)} nodes, {len(g['edges'])} edges")
@@ -130,7 +136,7 @@ def run(c, seed):
 
 with TestClient(app) as client:
     get(client, "summary", 503)
-    get(client, "crypto/flows", 501)
+    get(client, "crypto/flows", 503)
     for sd in (42, 7):
         run(client, sd)
     print("Feedback")

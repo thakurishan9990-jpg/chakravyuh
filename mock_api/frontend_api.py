@@ -530,9 +530,39 @@ def run_investigation(req: InvestigateRequest):
 # ---------------------------------------------------------------------------
 @router.get("/crypto/flows")
 def crypto_flows():
-    """The dataset has no wallets or on-chain transfers. 501 makes the frontend
-    use its own sample data for this section."""
-    raise HTTPException(status_code=501, detail="Crypto flows are not available in this dataset.")
+    """Where each detected mule chain's money leaves the banking system.
+
+    The dataset records these exits as cash-out transfers and has no wallet
+    data, so each chain's exit is shown as one off-ramp wallet. The wallet
+    address is simulated (derived from the chain); the amounts, timing and
+    risk come from the stored transfers and scores."""
+    v = get_view()
+    end = v.df["timestamp"].max().normalize()
+    days = [end - timedelta(days=i) for i in range(5, -1, -1)]
+    wallets, links = [], []
+    for chain in sorted(v.members, key=lambda c: int(c.split("-")[1])):
+        members = v.members[chain]
+        out = v.cash[v.cash["sender"].isin(members)]
+        if out.empty:
+            continue
+        address = "0x" + hashlib.sha256(("offramp:" + chain + ":" + ",".join(sorted(members)))
+                                        .encode()).hexdigest()[:40]
+        per_day = out.groupby(out["timestamp"].dt.normalize())["amount"].sum()
+        wallets.append({
+            "address": address,
+            "chain_id": chain,
+            "risk_score": max(v.score(m) for m in members),
+            "tags": ["Off-ramp", chain],
+            "activity": [int(round(per_day.get(d, 0.0))) for d in days],
+            "total_in": int(round(out["amount"].sum())),
+            "simulated_address": True,
+        })
+        for sender, amount in out.groupby("sender")["amount"].sum().sort_values(ascending=False).items():
+            links.append({"source": v.ids[sender], "target": address,
+                          "amount": int(round(amount)), "known": True})
+        if len(wallets) == 3:
+            break
+    return {"wallets": wallets, "links": links}
 
 
 @router.get("/false-positives")

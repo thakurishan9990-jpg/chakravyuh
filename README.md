@@ -119,7 +119,7 @@ The case-note agent only writes explanations. It never sets or changes a score.
 | Investigator | `POST /api/investigate` |
 | Review lab | `GET /api/false-positives`, `POST /api/feedback` |
 | Performance | `GET /api/metrics` |
-| Crypto bridge | None yet, shows demo data |
+| Crypto bridge | `GET /api/crypto/flows` |
 
 Interactive API docs are at `/docs` on the running API.
 
@@ -179,8 +179,9 @@ PYTHONPATH=. venv/bin/python tests/check_api.py
   stretch, and stamps each with the time it appears. Flags use verdicts from the
   full dataset, so the feed shows what is flagged, not how early. For detection
   latency, see [tests/streaming_results.md](tests/streaming_results.md).
-- **Crypto bridge.** The dataset has no wallets, so this section uses sample
-  data.
+- **Crypto bridge.** The dataset has no wallets. Each detected chain's cash-out
+  is shown as one off-ramp wallet; the address is simulated, while the amounts,
+  dates and risk come from the stored transfers.
 - **Demo data badge.** Any panel without a backend answer shows sample data with
   a blue "Demo data" badge, and the top bar names the section.
 
