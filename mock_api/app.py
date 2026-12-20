@@ -33,7 +33,8 @@ from frontend_api import router as frontend_router, warm_up  # noqa: E402
 
 @asynccontextmanager
 async def lifespan(_app):
-    # The frontend gives up on a request after 3.5s; scoring takes ~2s.
+    # Score before the first request; the frontend falls back to demo data
+    # if a request takes longer than its timeout (15s by default).
     warm_up()
     yield
 

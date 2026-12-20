@@ -6,8 +6,10 @@ const base = (import.meta.env?.VITE_API_URL || "http://localhost:8000").replace(
   "",
 );
 export const offline = import.meta.env?.VITE_USE_MOCK === "true";
-// Case notes may be written by a remote model, so they get longer
-const TIMEOUT = 3500,
+// A serverless API scores the dataset on its first request after idling
+// (about 4s), so the wait before falling back to demo data allows for that.
+// Case notes may be written by a remote model, so they get longer.
+const TIMEOUT = Number(import.meta.env?.VITE_API_TIMEOUT_MS) || 15000,
   INVESTIGATE_TIMEOUT = 60000;
 // `name` is the endpoint's key in source.js, which the page uses to label
 // demo data
