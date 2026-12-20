@@ -158,7 +158,9 @@ lives in Supabase Postgres.
   SQLite file to Postgres. The table is created automatically on first start.
 
 **Frontend** (Vercel project, Root Directory = `dashboard`)
-- `dashboard/.env.production` -> `VITE_API_BASE_URL` = the backend's Vercel URL.
+- `VITE_API_BASE_URL` = the backend's Vercel URL. It is set both in
+  `dashboard/.env.production` and as a Vercel environment variable on the
+  `chakravyuh` project; the Vercel variable wins, so change both together.
 
 **Local dev is unchanged**: with no `DATABASE_URL` set, `mock_api/db.py` uses
 `data/transactions.db` (SQLite) exactly as before, so `./start.sh` still works.
