@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["fra1"],
+  "functions": {
+    "main.py": {
+      "maxDuration": 60,
+      "excludeFiles": "{dashboard/**,tests/**,data/**,.streamlit/**,.railway/**}"
+    }
+  }
+}

@@ -87,25 +87,50 @@ def _api_key():
     return os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
 
 
+class _GeminiREST:
+    """Minimal Gemini client over the public REST API.
+
+    Replaces the google-generativeai SDK, which pulled in ~150 MB of Google
+    API/gRPC packages and pushed the Vercel function bundle to the edge of its
+    size limit. Exposes the same generate_content(text).text shape.
+    """
+
+    URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+    def __init__(self, key, model=MODEL):
+        self.key = key
+        self.model = model
+
+    def generate_content(self, prompt):
+        import httpx
+
+        body = {
+            "systemInstruction": {"parts": [{"text": SYSTEM}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "maxOutputTokens": MAX_TOKENS,
+                "temperature": 0.3,
+                "responseMimeType": "application/json",
+            },
+        }
+        r = httpx.post(self.URL.format(model=self.model), json=body,
+                       headers={"x-goog-api-key": self.key}, timeout=45)
+        r.raise_for_status()
+        data = r.json()
+        parts = data["candidates"][0]["content"]["parts"]
+
+        class _Resp:
+            text = "".join(p.get("text", "") for p in parts)
+
+        return _Resp()
+
+
 def _client():
-    """Return a configured Gemini model, or None if unavailable."""
+    """Return a configured Gemini client, or None if unavailable."""
     key = _api_key()
     if not key:
         return None
-    try:
-        import google.generativeai as genai
-        genai.configure(api_key=key)
-        return genai.GenerativeModel(
-            MODEL,
-            system_instruction=SYSTEM,
-            generation_config={
-                "max_output_tokens": MAX_TOKENS,
-                "temperature": 0.3,
-                "response_mime_type": "application/json",
-            },
-        )
-    except Exception:
-        return None
+    return _GeminiREST(key)
 
 
 def _fallback_note(packet):

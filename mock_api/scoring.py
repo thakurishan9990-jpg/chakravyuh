@@ -18,7 +18,7 @@ from detection.detector import evaluate as _evaluate           # noqa: E402
 from detection.detector import score_accounts as _score_accounts  # noqa: E402
 from detection.features import build_feature_matrix, build_txn_graph  # noqa: E402
 
-from db import fetch_all_transactions  # noqa: E402
+from db import fetch_all_transactions, transactions_fingerprint  # noqa: E402
 
 _cache = {"nonce": None, "df": None, "scored": None}
 
@@ -51,15 +51,21 @@ def invalidate():
 
 
 def get_scored():
-    """Returns (df, scored) using a row-count-keyed cache. `scored` is None
-    when there is no data loaded yet."""
+    """Returns (df, scored), cached until the table changes. `scored` is None
+    when there is no data loaded yet.
+
+    The cache key is a (row count, highest id) query rather than a full read,
+    so a warm request costs one tiny query instead of pulling every row from
+    Postgres."""
+    nonce = transactions_fingerprint()
+    if nonce[0] == 0:
+        return pd.DataFrame(), None
+    if _cache["nonce"] == nonce and _cache["scored"] is not None:
+        return _cache["df"], _cache["scored"]
+
     df = _load_df()
     if len(df) == 0:
         return df, None
-
-    nonce = len(df)
-    if _cache["nonce"] == nonce and _cache["scored"] is not None:
-        return _cache["df"], _cache["scored"]
 
     G = build_txn_graph(df)
     fdf = build_feature_matrix(df, G)

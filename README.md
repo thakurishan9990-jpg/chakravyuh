@@ -192,3 +192,32 @@ PYTHONPATH=. venv/bin/python tests/check_api.py
   the signals above.
 - The API has no login. Anyone who can reach it can replace the dataset, so it
   is suitable for demos only.
+
+## Deployment (Vercel + Supabase)
+
+Both halves run on Vercel as two projects from this one repo, and the data
+lives in Supabase Postgres. Pushing to `main` redeploys both.
+
+- Dashboard: https://chakravyuh-virid.vercel.app (Vercel project `chakravyuh`,
+  Root Directory `dashboard`)
+- API: https://chakravyuh-api.vercel.app (Vercel project `chakravyuh-api`,
+  Root Directory `./`, region fra1 next to the Supabase project in
+  eu-central-1). `/health` reports `"database": "postgres"` when the database
+  is linked.
+
+**API**
+- Entrypoint: `main.py` re-exports the FastAPI app from `mock_api/app.py`.
+  `vercel.json` sets `maxDuration` to 60s; `.python-version` pins 3.12.
+- Database: linked through the Supabase <-> Vercel integration, which sets
+  `POSTGRES_URL`. A manual `DATABASE_URL` (Supabase's Transaction pooler
+  string, port 6543) works too. Tables are created and upgraded on start.
+- Optional: `GEMINI_API_KEY` for AI-written case notes.
+- To load data: `curl -X POST "https://chakravyuh-api.vercel.app/simulate?mode=mule"`
+  (replaces stored transactions; feedback is kept).
+
+**Dashboard**
+- Vercel environment variable `VITE_API_URL=https://chakravyuh-api.vercel.app`
+  on the `chakravyuh` project. `.env*` files are git-ignored in `dashboard/`.
+
+**Local dev is unchanged**: without `DATABASE_URL`, `mock_api/db.py` uses
+`data/transactions.db` (SQLite), so `./start.sh` works as before.

@@ -80,7 +80,14 @@ class Transaction(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    import db as _db
+    if _db.IS_PG:
+        storage = "postgres"
+    elif os.environ.get("VERCEL"):
+        storage = "temporary-sqlite (set DATABASE_URL)"
+    else:
+        storage = "sqlite"
+    return {"status": "ok", "database": storage}
 
 
 @app.post("/transaction")

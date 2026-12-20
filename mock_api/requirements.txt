@@ -1,9 +1,10 @@
 fastapi
 pydantic
 uvicorn
+httpx
 pandas
 numpy
 networkx
 scikit-learn
 faker
-google-generativeai
+psycopg2-binary
