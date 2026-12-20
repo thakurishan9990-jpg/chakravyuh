@@ -8,16 +8,35 @@ import os
 # connection string (use the pooled "Transaction" connection on port 6543,
 # not the direct one, so many short-lived serverless invocations don't
 # exhaust Postgres' connection limit) and this module switches automatically.
-DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+#
+# POSTGRES_URL is what the Supabase <-> Vercel integration sets automatically,
+# so either name works.
+DATABASE_URL = (os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL") or "").strip()
 IS_PG = DATABASE_URL.startswith("postgres://") or DATABASE_URL.startswith("postgresql://")
+
+# Query parameters libpq understands. Integration/ORM URLs often carry extras
+# (pgbouncer=true for Prisma, supa=base-pooler.x) that libpq rejects with
+# "invalid URI query parameter", so anything else is dropped.
+_LIBPQ_PARAMS = {"sslmode", "sslrootcert", "sslcert", "sslkey", "connect_timeout",
+                 "application_name", "options", "target_session_attrs", "keepalives",
+                 "keepalives_idle", "keepalives_interval", "keepalives_count"}
+
+
+def _normalise_pg_url(url: str) -> str:
+    from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query) if k in _LIBPQ_PARAMS]
+    if not any(k == "sslmode" for k, _ in query):
+        query.append(("sslmode", "require"))
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
 
 if IS_PG:
     import psycopg2
     import psycopg2.extras
 
-    _CONN_URL = DATABASE_URL
-    if "sslmode=" not in _CONN_URL:
-        _CONN_URL += ("&" if "?" in _CONN_URL else "?") + "sslmode=require"
+    _CONN_URL = _normalise_pg_url(DATABASE_URL)
 else:
     import sqlite3
 
